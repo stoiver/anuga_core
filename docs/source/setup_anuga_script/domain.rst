@@ -156,6 +156,26 @@ The field is graded: the target edge length holds inside each polygon and
 grows away from it by ``grade`` metres per metre (0.5 by default), so the
 mesh coarsens smoothly instead of stepping at the outline.
 
+The field can also be made fine along lines. Give
+:func:`size_field_from_regions` a list of ``(polyline, maximum area)`` as
+``breaklines``: the target edge length of each line holds on it and grows
+away from it at ``grade``, so the fine cells follow a channel, a levee or a
+road instead of filling a polygon drawn around it. The field adds no
+segments, so to keep triangles from crossing the line give the same line to
+the mesh generator as a breakline:
+
+.. code-block:: python
+
+   field = anuga.size_field_from_regions(bounding_polygon, [],
+                               maximum_triangle_area = 5000.0,
+                               breaklines = [(river, 50.0)])
+
+   domain = anuga.create_domain_from_regions(bounding_polygon,
+                               boundary_tags,
+                               maximum_triangle_area = 5000.0,
+                               breaklines = [river],
+                               size_field = field)
+
 ``size_field`` can also be a :class:`Size_field` built from your own raster
 of target areas, or any function ``f(x, y)`` returning the maximum area at
 absolute coordinates ``x, y``. A function is called a few times for every

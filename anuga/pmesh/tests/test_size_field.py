@@ -223,6 +223,79 @@ class Test_size_field(unittest.TestCase):
         assert num.isclose(f(10.0, 51.2), 2.0)
         assert num.isclose(f(90.0, 51.2), 2.0)
 
+    def test_size_field_from_regions_breaklines(self):
+        """A breakline refines along itself and the field grows away."""
+
+        line = [[10.0, 30.0], [50.0, 30.0], [90.0, 70.0]]
+        grade = 0.5
+        f = size_field_from_regions(SQUARE, [], 100.0, grade=grade,
+                                    cellsize=1.0, breaklines=[(line, 2.0)])
+
+        # the line's area on it, on both legs, and the maximum far away
+        assert num.isclose(f(30.0, 30.5), 2.0)
+        assert num.isclose(f(70.2, 50.4), 2.0)
+        assert num.isclose(f(5.0, 95.0), 100.0)
+        assert f.area.min() >= 2.0 * (1 - 1e-12)
+        assert f.area.max() <= 100.0 * (1 + 1e-12)
+
+        # graded on both sides of the line
+        h = area_to_edge(f.area)
+        assert num.abs(num.diff(h, axis=0)).max() <= grade * f.cellsize + 1e-9
+        assert num.abs(num.diff(h, axis=1)).max() <= grade * f.cellsize + 1e-9
+        h_line = float(area_to_edge(2.0))
+        for y in (20.5, 40.5):
+            assert num.isclose(area_to_edge(f(30.5, y)), h_line + grade * 10.0,
+                               atol=grade * f.cellsize)
+
+        # with a region, the finer of the two wins; the default raster cell
+        # is the finest edge length, the line's included
+        inner = [[40.0, 60.0], [60.0, 60.0], [60.0, 80.0], [40.0, 80.0]]
+        g = size_field_from_regions(SQUARE, [(inner, 8.0)], 100.0,
+                                    breaklines=[(line, 2.0)])
+        assert num.isclose(g.cellsize, h_line)
+        assert num.isclose(g(50.0, 70.0), 8.0)
+        assert num.isclose(g(30.0, 30.0), 2.0)
+
+        # a single point, and a line that leaves the bounding polygon
+        f = size_field_from_regions(SQUARE, [], 100.0, cellsize=1.0,
+                                    breaklines=[([[50.0, 50.0]], 2.0),
+                                                ([[80.0, 20.0], [150.0, 20.0]], 2.0)])
+        assert num.isclose(f(50.5, 50.5), 2.0)
+        assert num.isclose(f(99.5, 20.5), 2.0)
+
+        with pytest.raises(ValueError):
+            size_field_from_regions(SQUARE, [], 100.0, breaklines=[(line, 0.0)])
+
+    def test_breakline_field_refines_along_the_line(self):
+        """The mesh is fine along the line and coarse away from it; the
+        field adds no segment, the breakline given to the mesher does."""
+
+        line = [[0.0, 50.0], [100.0, 50.0]]
+        field = size_field_from_regions(SQUARE, [], 500.0, cellsize=1.0,
+                                        breaklines=[(line, 2.0)])
+        centroids, areas, m = generate(field, breaklines=[line])
+        near = num.abs(centroids[:, 1] - 50.0) < 2.0
+        far = num.abs(centroids[:, 1] - 50.0) > 40.0
+        assert num.all(areas <= field(centroids[:, 0], centroids[:, 1]) + 1e-9)
+        assert areas[near].max() < 5.0
+        assert areas[far].mean() > 50.0
+        # no triangle crosses the breakline
+        v = num.asarray(m.tri_mesh.vertices, float)
+        t = num.asarray(m.tri_mesh.triangles, int)
+        y = v[t][:, :, 1] + m.geo_reference.get_yllcorner()
+        assert num.all((y >= 50.0 - 1e-9).all(axis=1)
+                       | (y <= 50.0 + 1e-9).all(axis=1))
+
+        # the field alone: as fine along the line, but triangles cross it
+        centroids, areas, m = generate(field)
+        near = num.abs(centroids[:, 1] - 50.0) < 2.0
+        assert areas[near].max() < 5.0
+        v = num.asarray(m.tri_mesh.vertices, float)
+        t = num.asarray(m.tri_mesh.triangles, int)
+        y = v[t][:, :, 1] + m.geo_reference.get_yllcorner()
+        assert not num.all((y >= 50.0 - 1e-9).all(axis=1)
+                           | (y <= 50.0 + 1e-9).all(axis=1))
+
     def test_rasterise_polygon(self):
         """The scanline fill agrees with a point-in-polygon test."""
         from matplotlib.path import Path

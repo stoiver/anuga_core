@@ -210,7 +210,8 @@ def size_field_from_regions(bounding_polygon,
                             grade=0.5,
                             cellsize=None,
                             poly_geo_reference=None,
-                            max_cells=20000000):
+                            max_cells=20000000,
+                            breaklines=None):
     """Build a graded :class:`Size_field` from polygons and resolutions.
 
     Takes the same ``(polygon, maximum area)`` list as ``interior_regions``,
@@ -226,6 +227,13 @@ def size_field_from_regions(bounding_polygon,
 
     with ``h_max`` the edge length of ``maximum_triangle_area``. Edge lengths
     are those of the equilateral triangle of the given area.
+
+    ``breaklines`` refine along lines in the same way: the target edge
+    length of a line holds on it and grows away from it at ``grade``, so the
+    fine cells follow the line (a channel, a levee, a road) instead of
+    filling a polygon drawn around it. As with the regions, the field adds
+    no segments: to keep triangles from crossing a line, also give it to the
+    mesh generator as a breakline.
 
     Parameters
     ----------
@@ -247,10 +255,22 @@ def size_field_from_regions(bounding_polygon,
         Geo reference of the polygons. If None they are absolute.
     max_cells : int, optional
         Limit on the raster size when ``cellsize`` is not given.
+    breaklines : list of (polyline, maximum area) tuples, optional
+        Lines to refine along. A polyline is a list of points and is not
+        closed. The same lines can be given as ``breaklines`` to
+        ``create_domain_from_regions``.
 
     Returns
     -------
     Size_field
+
+    Example
+    -------
+    >>> field = anuga.size_field_from_regions(
+    ...     bounding_polygon, [], 5000.0, breaklines=[(river, 50.0)])
+    >>> domain = anuga.create_domain_from_regions(
+    ...     bounding_polygon, boundary_tags, maximum_triangle_area=5000.0,
+    ...     breaklines=[river], size_field=field)
     """
     def absolute(polygon):
         polygon = ensure_numeric(polygon, float)
@@ -269,9 +289,17 @@ def size_field_from_regions(bounding_polygon,
     for _, area in regions:
         if not area > 0.0:
             raise ValueError('Region maximum areas must be positive')
+    lines = [(absolute(line), float(area)) for line, area in breaklines or []]
+    for line, area in lines:
+        if not area > 0.0:
+            raise ValueError('Breakline maximum areas must be positive')
+        if line.ndim != 2 or line.shape[1] != 2:
+            raise ValueError('A breakline must be a list of (x, y) points')
 
     h_max = float(area_to_edge(maximum_triangle_area))
     edges = [min(float(area_to_edge(area)), h_max) for _, area in regions]
+    line_edges = [min(float(area_to_edge(area)), h_max) for _, area in lines]
+    edges = edges + line_edges
 
     xmin, ymin = bounding_polygon.min(axis=0)
     xmax, ymax = bounding_polygon.max(axis=0)
@@ -289,6 +317,9 @@ def size_field_from_regions(bounding_polygon,
     h = num.full((nrow, ncol), h_max)
     _refine_edges(h, xll, yll, cellsize,
                   [(polygon, edge) for (polygon, _), edge in zip(regions, edges)],
+                  grade)
+    _refine_lines(h, xll, yll, cellsize,
+                  [(line, edge) for (line, _), edge in zip(lines, line_edges)],
                   grade)
 
     return Size_field(edge_to_area(h), xll, yll, cellsize)
@@ -319,6 +350,47 @@ def _refine_edges(h, xll, yll, cellsize, regions, grade):
         row = ((polygon[:, 1] - yll) / cellsize).astype(int)
         ok = (col >= 0) & (col < ncol) & (row >= 0) & (row < nrow)
         mask[row[ok], col[ok]] = True
+
+    for edge, mask in masks.items():
+        _refine_mask(h, mask, edge, grade, cellsize)
+
+
+def _rasterise_polyline(polyline, xll, yll, cellsize, nrow, ncol):
+    """Cells of a raster that an open polyline passes through.
+
+    Each segment is sampled every quarter of a cell, which can miss a cell
+    whose corner the line only clips. Returns a boolean raster.
+    """
+    mask = num.zeros((nrow, ncol), bool)
+    p = (polyline - num.array([xll, yll])) / cellsize        # in cells
+    if len(p) == 1:
+        p = num.concatenate([p, p])
+    for a, b in zip(p[:-1], p[1:]):
+        n = int(num.ceil(4.0 * num.abs(b - a).max())) + 1
+        q = num.floor(a + num.linspace(0.0, 1.0, n + 1)[:, None] * (b - a))
+        col, row = q[:, 0].astype(num.int64), q[:, 1].astype(num.int64)
+        ok = (col >= 0) & (col < ncol) & (row >= 0) & (row < nrow)
+        mask[row[ok], col[ok]] = True
+    return mask
+
+
+def _refine_lines(h, xll, yll, cellsize, lines, grade):
+    """Lower a raster of target edge lengths ``h`` in place along lines.
+
+    ``lines`` is a list of (absolute polyline array, target edge length).
+    On each line ``h`` is at most its edge length, and it grows from there
+    at ``grade`` per unit distance.
+    """
+    nrow, ncol = h.shape
+
+    # One distance transform for each distinct resolution, as for regions
+    masks = {}
+    for line, edge in lines:
+        mask = _rasterise_polyline(line, xll, yll, cellsize, nrow, ncol)
+        if edge in masks:
+            masks[edge] |= mask
+        else:
+            masks[edge] = mask
 
     for edge, mask in masks.items():
         _refine_mask(h, mask, edge, grade, cellsize)
