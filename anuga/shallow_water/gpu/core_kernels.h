@@ -141,7 +141,11 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
                                    double *cell_neff, double cfl, double cap_exponent,
                                    double cap_min_depth, double cap_min_fraction,
                                    double max_step, anuga_int tL, const double *tlev,
-                                   const double *tR, int tensor_form, double fr_cap);
+                                   const double *tR, int tensor_form, double fr_cap,
+                                   double *tfull);
+// The transverse part of the whole tensor friction (tensor_form 2 and 3), after
+// the step's momentum update; tfull (n, 4) from core_subgrid_storage_update.
+void core_subgrid_tensor_transverse(struct domain *D, double dt, const double *tfull);
 // Ponds below the spill level (pond_storage.PondStore). Ponds are ordered by
 // cell: cell cells[c] owns ponds cstart[c]:cstart[c+1]; pond g owns table
 // entries tstart[g]:tstart[g+1]. The arrays belong to the caller.

@@ -590,7 +590,8 @@ struct gpu_subgrid {
     anuga_int limited;         // cell-steps the draining limiter scaled
     anuga_int tL;              // levels per cell in the tensor tables
     double *tlev, *tR;         // (n, tL), (n, tL, 3) conveyance tensor tables, or NULL
-    int tensor_form;           // 0 gradient, 1 flow
+    int tensor_form;           // 0 gradient, 1 flow (scalar, along the discharge); 2, 3 the whole tensor
+    double *tfull;             // (n, 4) transverse unit vector and the two friction rates (forms 2, 3), or NULL
     struct subgrid_ponds *ponds;   // the pond store (core_kernels.h), or NULL
 };
 
@@ -923,6 +924,7 @@ int  gpu_subgrid_init(struct gpu_domain *GD, anuga_int nsub, anuga_int m,
                       double cap_min_fraction, double cap, double fr_cap);
 double gpu_subgrid_storage_update(struct gpu_domain *GD, double max_step);
 int  gpu_subgrid_set_tensor(struct gpu_domain *GD, anuga_int tL, double *tlev, double *tR, int tensor_form);
+void gpu_subgrid_tensor_transverse(struct gpu_domain *GD, double dt);
 struct subgrid_ponds;
 int  gpu_subgrid_set_ponds(struct gpu_domain *GD, const struct subgrid_ponds *ponds);
 double gpu_subgrid_pond_exchange(struct gpu_domain *GD, double dt);

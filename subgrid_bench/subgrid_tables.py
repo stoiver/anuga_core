@@ -686,6 +686,9 @@ def edge_subface_beds(domain, tables, nsub, bed, ds=0.1, manning=None, sort=True
     return z, np.ascontiguousarray(np.take_along_axis(inv_n, order, axis=1))
 
 
+TENSOR_FORMS = {'gradient': 0, 'flow': 1, 'full': 2, 'full_q': 3}      # the device kernel's tensor_form
+
+
 class Subgrid_storage_operator(Operator):
     """Applies the volume-conserving subgrid update after every step (mode 1).
 
@@ -732,10 +735,21 @@ class Subgrid_storage_operator(Operator):
         self.directional = directional
         if directional and getattr(tables, 'dkey', None) is None:
             raise ValueError('directional needs tables.add_directional')
+        # tensor_form: 'gradient' and 'flow' take a scalar friction from the tensor's conveyance along the
+        # discharge (SubgridTables.tensor_ratio). 'full' and 'full_q' apply the whole tensor friction, which also
+        # turns the discharge towards the axis of larger conveyance (compute mode unified only):
+        #   full     dq/dt = -g h |K^-1 q| K^-1 q   the law the cell problem linearises; 'flow' is its along-flow part
+        #            (Ferrari & Viero 2020, eq. 4)
+        #   full_q   dq/dt = -g h |q| K^-2 q        (Viero & Valipour 2017, eq. 4; Ferrari et al. 2019, eq. 18)
+        # The two agree for a discharge along a principal axis. With a level gradient at an angle phi to a channel
+        # (KT -> 0), full gives KL sqrt(S) cos(phi) along it and full_q gives KL sqrt(S cos(phi)), the channel's own
+        # normal flow.
         self.tensor = tensor
         self.tensor_form = tensor_form
         if tensor and getattr(tables, 'tR', None) is None:
             raise ValueError('tensor needs tables.add_tensor')
+        if tensor and tensor_form not in TENSOR_FORMS:
+            raise ValueError(f'tensor_form must be one of {sorted(TENSOR_FORMS)}')
         self.connectivity = connectivity
         if connectivity:
             # a sub-triangle holds water once reached: the cell level has passed
@@ -808,7 +822,7 @@ class Subgrid_storage_operator(Operator):
         if self.tensor:
             from anuga.shallow_water.sw_domain_gpu_ext import subgrid_set_tensor_gpu
             arr.update(tlev=c(T.tlev), tR=c(T.tR))
-            subgrid_set_tensor_gpu(gpu_dom, arr['tlev'], arr['tR'], flow_form=self.tensor_form == 'flow')
+            subgrid_set_tensor_gpu(gpu_dom, arr['tlev'], arr['tR'], tensor_form=TENSOR_FORMS[self.tensor_form])
         self._gpu_dom = gpu_dom
         for hook in getattr(d, 'subgrid_gpu_hooks', ()):       # the pond exchange maps its store
             hook(gpu_dom)
@@ -949,6 +963,9 @@ class Subgrid_storage_operator(Operator):
             self.domain.evolve_max_timestep = cap
             self.min_f_dt = min(self.min_f_dt, cap) if cap < self.max_timestep else self.min_f_dt
             return
+        if self.tensor and TENSOR_FORMS[self.tensor_form] >= 2:
+            raise NotImplementedError(f"tensor_form '{self.tensor_form}' needs compute mode unified: the transverse "
+                                      'friction is applied in the device Euler step')
         if getattr(self, 'edge_probe', None) is not None:
             self._edge_probe()
         w = self.stage.centroid_values
@@ -1067,10 +1084,11 @@ class Subgrid_storage_operator(Operator):
             kc = self.tables.conveyance(eta) if kc is None else np.array(kc, dtype=float)
             kc[self.tables.dcells] = self.tables.directional_conveyance(eta, th)
         if self.tensor:
-            # along-flow part of the cell-problem tensor friction
+            # along-flow part of the cell-problem tensor friction. The whole tensor friction (full, full_q) is a
+            # device kernel; here, for the initial level, its along-flow part stands in until the first step
             th = np.arctan2(self.ymom.centroid_values, self.xmom.centroid_values)
             kc = self.tables.conveyance(eta) if kc is None else np.array(kc, dtype=float)
-            kc = kc * self.tables.tensor_ratio(eta, th, self.tensor_form)
+            kc = kc * self.tables.tensor_ratio(eta, th, 'flow' if TENSOR_FORMS[self.tensor_form] >= 2 else self.tensor_form)
         n = self.tables.effective_manning(eta, h, self.n_base, kc)
         if self.tables.extra is not None:
             # drowned ponds: the edge pressure acts on the whole flow depth, the

@@ -138,7 +138,7 @@ def main():
                          "their bed, so a line a little off the crest still stands as high as the crest")
     ap.add_argument("--wall-reach", type=float, default=0.0, metavar="W",
                     help="with --walls: and at least the highest DEM on a transect normal to the edge, W m either side")
-    ap.add_argument("--tensor-form", choices=["gradient", "flow"], default="gradient")
+    ap.add_argument("--tensor-form", choices=["gradient", "flow", "full", "full_q"], default="gradient")
     ap.add_argument("--mode", choices=["legacy", "unified"], default="legacy")
     ap.add_argument("--ngauge", type=int, default=8)
     ap.add_argument("--open", nargs="+", default=list(OPEN), choices=list(TAGS), help="sides with a free outfall")

@@ -2644,15 +2644,20 @@ def subgrid_storage_update_gpu(GPUDomain gpu_dom, double max_step):
 def subgrid_set_tensor_gpu(GPUDomain gpu_dom,
                            double[:, ::1] tlev not None,
                            double[:, :, ::1] tR not None,
-                           bint flow_form=False):
+                           int tensor_form=0):
     """Map the conveyance tensor tables tlev (n, L) and tR (n, L, 3): the device
-    storage update then applies the tensor friction. After init_subgrid_gpu; the
-    caller keeps the arrays alive."""
+    storage update then applies the tensor friction. tensor_form 0 and 1 take a
+    scalar friction from the conveyance along the discharge (q^ . R q^, or the
+    along-flow part of the tensor friction); 2 and 3 apply the whole tensor
+    friction, -g h |K^-1 q| K^-1 q or -g h |q| K^-2 q. After init_subgrid_gpu;
+    the caller keeps the arrays alive."""
+    if tensor_form < 0 or tensor_form > 3:
+        raise ValueError('subgrid_set_tensor_gpu: tensor_form must be 0, 1, 2 or 3')
     cdef int64_t n = gpu_dom.GD.D.number_of_elements
     if (tlev.shape[0] != n or tR.shape[0] != n or tR.shape[1] != tlev.shape[1]
             or tR.shape[2] != 3 or tlev.shape[1] < 2):
         raise ValueError('subgrid_set_tensor_gpu: tlev must be (n, L) and tR (n, L, 3)')
-    if gpu_subgrid_set_tensor(&gpu_dom.GD, tlev.shape[1], &tlev[0, 0], &tR[0, 0, 0], flow_form) != 0:
+    if gpu_subgrid_set_tensor(&gpu_dom.GD, tlev.shape[1], &tlev[0, 0], &tR[0, 0, 0], tensor_form) != 0:
         raise RuntimeError('subgrid_set_tensor_gpu failed')
 
 

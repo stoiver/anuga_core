@@ -5187,8 +5187,9 @@ void core_subgrid_table_conveyance(anuga_int n, anuga_int m, const double * rest
 // flow_form = 1: (|R^-1 q^| (q^ . R^-1 q^))^-1/2.
 // One cell: lv its L levels, R its (L, 3) tensors.
 #pragma omp declare target
-static inline double core_subgrid_tensor_ratio_cell(double e, double th, const double *lv,
-                                                    const double *R, anuga_int L, int flow_form) {
+// R = (a, b; b, d) at level e
+static inline void core_subgrid_tensor_at(double e, const double *lv, const double *R, anuga_int L,
+                                          double *a, double *b, double *d) {
     anuga_int cnt = 0;
     for (anuga_int l = 0; l < L; l++) cnt += (lv[l] <= e);
     anuga_int j = cnt - 1;
@@ -5201,9 +5202,15 @@ static inline double core_subgrid_tensor_ratio_cell(double e, double th, const d
     if (w < 0.0) w = 0.0;
     if (w > 1.0) w = 1.0;
     const double *R0 = R + j * 3, *R1 = R0 + 3;
-    const double a = (1.0 - w) * R0[0] + w * R1[0];
-    const double b = (1.0 - w) * R0[1] + w * R1[1];
-    const double d = (1.0 - w) * R0[2] + w * R1[2];
+    *a = (1.0 - w) * R0[0] + w * R1[0];
+    *b = (1.0 - w) * R0[1] + w * R1[1];
+    *d = (1.0 - w) * R0[2] + w * R1[2];
+}
+
+static inline double core_subgrid_tensor_ratio_cell(double e, double th, const double *lv,
+                                                    const double *R, anuga_int L, int flow_form) {
+    double a, b, d;
+    core_subgrid_tensor_at(e, lv, R, L, &a, &b, &d);
     if (!(th == th)) th = 0.0;
     const double c = cos(th), s = sin(th);
     if (!flow_form) return a * c * c + 2 * b * c * s + d * s * s;
@@ -5405,6 +5412,14 @@ double core_subgrid_pond_exchange(struct domain *D, anuga_int m,
 //   friction = n_eff, and cell_neff = n_eff if given (the conveyance split)
 //   with tensor tables (tlev not NULL): friction from Kc times the tensor ratio
 //   along the discharge (core_subgrid_table_tensor_ratio); the split keeps Kc
+//   tensor_form 2 or 3 (tfull not NULL): the whole tensor friction, K = Kc R with
+//   principal conveyances KL >= KT,
+//       2:  dq/dt = -g h |K^-1 q| K^-1 q        3:  dq/dt = -g h |q| K^-2 q
+//   Both are diagonal in the principal axes, with rates cL <= cT. friction gets
+//   the n whose Manning term has the rate cL, so the step's own semi-implicit
+//   update applies cL to both components; tfull (n, 4) keeps the transverse
+//   unit vector, cL and cT for core_subgrid_tensor_transverse, which runs after
+//   that update and takes the transverse component the rest of the way to cT.
 //   |q|     <= h * fr_cap * sqrt(g * (eta - lowest bed))   the speed cap (fr_cap > 0)
 //   cap     = cfl * min over wet cells of f^p r / c,  f = nwet / m,
 //             c = max(|q| / h + sqrt(g h), max_speed)
@@ -5419,9 +5434,12 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
                                    double cfl, double cap_exponent, double cap_min_depth,
                                    double cap_min_fraction, double max_step,
                                    anuga_int tL, const double * restrict tlev,
-                                   const double * restrict tR, int tensor_form, double fr_cap) {
+                                   const double * restrict tR, int tensor_form, double fr_cap,
+                                   double * restrict tfull) {
     anuga_int n = D->number_of_elements;
     double g = D->g;
+    const double hfric = D->minimum_allowed_height;     // the Manning term is off below this depth
+    const int full = (tlev != NULL && tfull != NULL && tensor_form >= 2);
     double * restrict stage_cv = D->stage_centroid_values;
     double * restrict bed_cv = D->bed_centroid_values;
     double * restrict xmom_cv = D->xmom_centroid_values;
@@ -5481,7 +5499,39 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
             }
         }
         if (split) cell_neff[i] = ne;
-        if (tensor) {
+        if (full) {
+            double a, b, d;
+            core_subgrid_tensor_at(e, tlev + i * tL, tR + i * tL * 3, tL, &a, &b, &d);
+            const double mean = 0.5 * (a + d), half = 0.5 * (a - d);
+            const double rad = sqrt(half * half + b * b);
+            const double lamL = mean + rad;
+            double lamT = mean - rad;
+            if (lamT < 1.0e-6) lamT = 1.0e-6;
+            const double th = 0.5 * atan2(2.0 * b, a - d);       // the axis of the larger conveyance
+            const double cx = cos(th), sx = sin(th);
+            const double qx = xmom_cv[i], qy = ymom_cv[i];
+            const double qL = cx * qx + sx * qy, qT = -sx * qx + cx * qy;
+            const double KL = kc * lamL, KT = kc * lamT;
+            double cl = 0.0, ct = 0.0;
+            ne = n_base[i];
+            if (KT > 0.0 && h > 0.0) {
+                const double qn = sqrt(qL * qL + qT * qT);
+                // mag: |K^-1 q| / KL (form 2) or |q| / KL^2 (form 3); the rates are g h mag and g h mag KL / KT (2)
+                // or g h mag (KL / KT)^2 (3)
+                const double vn = (tensor_form == 2) ? sqrt((qL / KL) * (qL / KL) + (qT / KT) * (qT / KT)) : qn / KL;
+                const double rT = (tensor_form == 2) ? KL / KT : (KL / KT) * (KL / KT);
+                ne = pow(h, p53) / KL;
+                if (qn > 0.0) ne = pow(h, p53) * sqrt(vn / (KL * qn));
+                if (h >= hfric && ne > 1.0e-15) {
+                    cl = g * h * vn / KL;
+                    ct = cl * rT;
+                }
+            }
+            tfull[4 * i] = -sx;
+            tfull[4 * i + 1] = cx;
+            tfull[4 * i + 2] = cl;
+            tfull[4 * i + 3] = ct;
+        } else if (tensor) {
             // the friction (not the split) takes the tensor's conveyance along the discharge
             const double kt = kc * core_subgrid_tensor_ratio_cell(e, atan2(ymom_cv[i], xmom_cv[i]),
                                                                   tlev + i * tL, tR + i * tL * 3, tL, tensor_form);
@@ -5502,4 +5552,32 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
     if (limit >= 1.0e+100) return max_step;
     limit *= cfl;
     return limit < max_step ? limit : max_step;
+}
+
+// The transverse part of the whole tensor friction (tensor_form 2 and 3 of
+// core_subgrid_storage_update), after the step's momentum update. That update
+// divided both components by 1 + dt cL; the transverse one is owed 1 + dt cT.
+// Together they are the semi-implicit step q = (I + dt C)^-1 (q + dt explicit),
+// C the friction rates frozen at the start of the step, as for the scalar
+// Manning term: a steady state has friction equal to the explicit terms for
+// any dt, and the correction only ever reduces the transverse momentum.
+void core_subgrid_tensor_transverse(struct domain *D, double dt, const double * restrict tfull) {
+    anuga_int n = D->number_of_elements;
+    double * restrict xmom_cv = D->xmom_centroid_values;
+    double * restrict ymom_cv = D->ymom_centroid_values;
+
+    #ifdef CPU_ONLY_MODE
+    #pragma omp parallel for schedule(static)
+    #else
+    #pragma omp target teams distribute parallel for
+    #endif
+    for (anuga_int i = 0; i < n; i++) {
+        const double cl = tfull[4 * i + 2], ct = tfull[4 * i + 3];
+        if (!(ct > cl)) continue;
+        const double tx = tfull[4 * i], ty = tfull[4 * i + 1];
+        const double drop = 1.0 - (1.0 + dt * cl) / (1.0 + dt * ct);
+        const double qT = tx * xmom_cv[i] + ty * ymom_cv[i];
+        xmom_cv[i] -= drop * qT * tx;
+        ymom_cv[i] -= drop * qT * ty;
+    }
 }

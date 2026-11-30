@@ -81,12 +81,20 @@ double gpu_subgrid_storage_update(struct gpu_domain *GD, double max_step) {
     S->cap = core_subgrid_storage_update(&GD->D, S->m, S->tz, S->tV, S->tS, S->tinvn,
                                          S->n_base, S->cell_neff, S->cfl, S->cap_exponent,
                                          S->cap_min_depth, S->cap_min_fraction, max_step,
-                                         S->tL, S->tlev, S->tR, S->tensor_form, S->fr_cap);
+                                         S->tL, S->tlev, S->tR, S->tensor_form, S->fr_cap, S->tfull);
     return S->cap;
 }
 
+// The whole tensor friction's transverse part, after the step's momentum update.
+void gpu_subgrid_tensor_transverse(struct gpu_domain *GD, double dt) {
+    struct gpu_subgrid *S = GD->subgrid;
+    if (S == NULL || S->tfull == NULL) return;
+    core_subgrid_tensor_transverse(&GD->D, dt, S->tfull);
+}
+
 // Conveyance tensor tables (SubgridTables.add_tensor): from now on the storage
-// update takes the friction from the tensor's conveyance along the discharge.
+// update takes the friction from the tensor's conveyance along the discharge
+// (tensor_form 0, 1), or the step applies the whole tensor friction (2, 3).
 int gpu_subgrid_set_tensor(struct gpu_domain *GD, anuga_int tL, double *tlev, double *tR, int tensor_form) {
     struct gpu_subgrid *S = GD->subgrid;
     if (S == NULL || S->tlev != NULL) {
@@ -94,6 +102,15 @@ int gpu_subgrid_set_tensor(struct gpu_domain *GD, anuga_int tL, double *tlev, do
         return -1;
     }
     anuga_int n = GD->D.number_of_elements;
+    if (tensor_form >= 2) {
+        double *tf = (double *) calloc((size_t) (4 * n), sizeof(double));
+        if (tf == NULL) {
+            gpu_set_error(GD, "gpu_subgrid_set_tensor: out of memory");
+            return -1;
+        }
+        #pragma omp target enter data map(to: tf[0:4*n])
+        S->tfull = tf;
+    }
     #pragma omp target enter data map(to: tlev[0:n*tL], tR[0:n*tL*3])
     S->tL = tL;
     S->tlev = tlev;
@@ -163,6 +180,11 @@ void gpu_subgrid_finalize(struct gpu_domain *GD) {
         anuga_int tL = S->tL;
         double *tlev = S->tlev, *tR = S->tR;
         #pragma omp target exit data map(delete: tlev[0:n*tL], tR[0:n*tL*3])
+    }
+    if (S->tfull != NULL) {
+        double *tf = S->tfull;
+        #pragma omp target exit data map(delete: tf[0:4*n])
+        free(tf);
     }
     if (S->ponds != NULL) {
         struct subgrid_ponds *P = S->ponds;

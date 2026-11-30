@@ -724,6 +724,9 @@ double gpu_evolve_one_euler_step(struct gpu_domain *GD, double max_timestep, int
     // Manning + update fused (edge-based modes: also the flux gather)
     if (as_c) core_forcing_and_update_on(&GD->D, timestep, apply_forcing, 0, 0.0, 0.0, as_c, as_nc);
     else      gpu_apply_phase(GD, timestep, apply_forcing, 0, 0.0, 0.0, 0);
+    // Subgrid, whole tensor friction: the update applied the smaller friction
+    // rate to both momentum components; the transverse one takes the rest.
+    if (SG != NULL && apply_forcing) gpu_subgrid_tensor_transverse(GD, timestep);
     GD->as_ready = 1;
 
     NVTX_POP();  // gpu_evolve_one_euler_step
