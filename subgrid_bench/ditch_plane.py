@@ -230,7 +230,7 @@ def plane_mesh(xs, ys, chan=2.0, jitter=0.0, seed=1, yscale=1.0, channel_cells=T
     return pts, tri, tags
 
 
-def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corner=False):
+def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corner=False, ditch_strip=None, ditch_chan=None):
     """The coarse subgrid mesh in rows, from anuga.create_domain_from_regions with a size field.
 
     Breaklines, which no cell crosses: the banks of the strip of width `strip` that holds each channel; the banks
@@ -253,6 +253,10 @@ def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corn
     cells there are 0.5 m2 and set the time step, five times shorter. Cut the other way, one cell holds both
     mouths and the other a corner of the eastern channel: that backs the outlet up by 0.08 m at 1 m3/s.
 
+    ditch_strip: every ditch lies in a strip of cells this wide instead, with cells ditch_chan long, and the ground
+    between two ditches has cells of its own (for mixed cells: mixed_cells.py). The lines are then the two banks of
+    each strip.
+
     Size field: cells of area strip * chan / 2 along the banks, growing away from them at `grade` (metres of edge
     a metre) to ground cells of area cell * SPACING / 2."""
     import anuga
@@ -263,6 +267,10 @@ def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corn
         rows = SPACING * np.arange(1, int(SIDE / SPACING)) - south
         high = 1.0001 * np.diff(np.r_[yb, rows, SIDE]).max()                # the tallest row
     n = max(int(round(xb / cell)), 1)
+    if ditch_strip:
+        kd = SPACING * np.arange(1, int(SIDE / SPACING))
+        rows = np.sort(np.r_[kd - 0.5 * ditch_strip, kd + 0.5 * ditch_strip])
+        high, n = SPACING - ditch_strip, max(int(round(xb / ditch_chan)), 1)
     mouths = [[xb, 0.0], [SIDE, 0.0], [SIDE, yb]] if wide_corner else [[xb, 0.0], [XE, 0.0], [SIDE, 0.0], [SIDE, YS], [SIDE, yb]]
     polygon = [[0.0, 0.0]] + mouths + [[SIDE, SIDE], [xb, SIDE], [0.0, SIDE]] + [[0.0, y] for y in rows[::-1]] + [[0.0, yb]]
     outlet = [1, 2] if wide_corner else [2, 3]           # the boundary segments that hold the mouths of the channels
@@ -278,8 +286,12 @@ def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corn
         cut = []
     breaklines = banks + cut + row_lines
     ground, fine = 0.5 * max(cell, 1.0001 * xb / n) * high, 0.5 * strip * chan        # no less than the cells the row lines make
-    field = anuga.size_field_from_regions(polygon, [], maximum_triangle_area=ground, grade=grade, cellsize=0.5 * strip,
-                                          breaklines=[(bank, fine) for bank in banks])
+    sized = [(bank, fine) for bank in banks]
+    if ditch_strip:
+        ground = 0.5 * cell * high
+        sized += [(line, 0.5 * ditch_strip * ditch_chan) for line in row_lines]
+    field = anuga.size_field_from_regions(polygon, [], maximum_triangle_area=ground, grade=grade, cellsize=0.5 * min(strip, ditch_strip or strip),
+                                          breaklines=sized)
     domain = anuga.create_domain_from_regions(polygon, tags, maximum_triangle_area=ground, breaklines=breaklines, size_field=field)
     ditch = SPACING * np.arange(1, int(SIDE / SPACING))
     on = (np.abs(domain.nodes[:, 1:2] - ditch[None, :]) < 0.5 * WIDTH + 0.1).any(axis=1) & (domain.nodes[:, 0] < XE + 1e-6)
@@ -386,6 +398,12 @@ def main():
     ap.add_argument("--grade", type=float, default=1.0, help="--size-field: growth of the cells away from the banks of the strip")
     ap.add_argument("--row-south", type=float, help="--size-field: row lines this many metres south of each ditch (default: 10 m)")
     ap.add_argument("--wide-corner", action="store_true", help="--size-field: no channel-only cells at the outlet corner")
+    ap.add_argument("--ditch-strips", type=float, help="--size-field: every ditch in a strip of cells this wide, the ground between in cells of its own")
+    ap.add_argument("--ditch-chan", type=float, default=6.25, help="--ditch-strips: length of the cells of a ditch strip")
+    ap.add_argument("--mixed", action="store_true", help="--ditch-strips: standard second-order cells on the ground between the strips "
+                    "(mixed_cells.py; compute mode legacy)")
+    ap.add_argument("--slope-subgrid", action="store_true", help="--mixed: a sloping level in the subgrid cells")
+    ap.add_argument("--mesh-only", action="store_true", help="save the mesh (mesh.npz) and stop")
     ap.add_argument("--tangential-upwind", action="store_true", help="subgrid: the tangential upwind flux, as the standard solver has")
     ap.add_argument("--dx", type=float, default=2.5, help="reference: cell length along the ditches (m)")
     ap.add_argument("--rows", type=int, default=1, help="reference: cells across a ditch")
@@ -412,11 +430,15 @@ def main():
     bed, manning = make_bed(ditches=not args.flat)
     made = None
     if args.size_field:
-        assert sub and args.ditch_rows and not args.no_channel_cells and args.strip > CHANNEL, "--size-field: for the strip mesh in rows"
+        assert sub and (args.ditch_rows or args.ditch_strips) and not args.no_channel_cells and args.strip > CHANNEL, "--size-field: for the strip mesh in rows"
         chan_cells, strip = True, args.strip
-        made = region_domain(args.cell, strip, args.chan, args.grade, south=args.row_south, wide_corner=args.wide_corner)
+        made = region_domain(args.cell, strip, args.chan, args.grade, south=args.row_south, wide_corner=args.wide_corner,
+                             ditch_strip=args.ditch_strips, ditch_chan=args.ditch_chan)
         pts, tri, tags = made.nodes, made.triangles, made.boundary
         name = args.name or f"sub{args.cell:g}_rows_strip{strip:g}_sf" + (f"_{args.tensor_form}" if args.tensor else "")
+    if args.mixed:
+        assert args.size_field and args.ditch_strips and not args.tensor, "--mixed: with --size-field --ditch-strips, no tensor"
+        args.mode = "legacy"
     elif args.reference:
         xs, ys = reference_lines(args.dx, args.rows, WIDTH / args.rows, 6.5)
         pts, tri, tags = plane_mesh(xs, ys, args.chan)
@@ -445,6 +467,13 @@ def main():
     domain.set_compute_mode(args.mode)
     n, area, cen = len(domain), domain.areas, domain.centroid_coordinates
     nodes, tris = domain.nodes, domain.triangles
+    if args.mesh_only:
+        np.savez(outdir / "mesh.npz", nodes=nodes, tris=tris)
+        e = np.stack([np.linalg.norm(nodes[tris[:, (i + 1) % 3]] - nodes[tris[:, (i + 2) % 3]], axis=1) for i in range(3)], axis=1)
+        ang = np.degrees(np.arccos(np.clip((e[:, [1, 2, 0]] ** 2 + e[:, [2, 0, 1]] ** 2 - e ** 2) / (2 * e[:, [1, 2, 0]] * e[:, [2, 0, 1]]), -1, 1)))
+        print(f"==> {name}: {n:,} triangles, smallest angle {ang.min():.1f} deg, {int((ang.min(axis=1) < 20).sum())} cells under 20 deg; "
+              f"area {area.min():.2f} to {area.max():.1f} m2; min radius {domain.radii.min():.3f} m; {outdir / 'mesh.npz'}", flush=True)
+        return 0
     print(f"==> {name}: {n:,} triangles, area 5/50/95% {np.percentile(area, [5, 50, 95]).round(2)} m2, "
           f"min radius {domain.radii.min():.3f} m; {sum(v == 'outlet' for v in tags.values())} outlet edges; "
           f"compute mode {args.mode}; {time.time()-t0:.0f}s", flush=True)
@@ -478,7 +507,19 @@ def main():
                 ony = (np.abs(y - YS) < 1e-6) & (x < XE - 1e-6)
                 return f(np.where(onx, XE - 1e-3, x), np.where(ony, YS + 1e-3, y))
             return g
-        if chan_cells and not wide:
+        standard = np.zeros(n, bool)
+        if args.mixed:
+            # the ground between the ditch strips: planes, as standard cells
+            import mixed_cells
+            kd = SPACING * np.arange(1, int(SIDE / SPACING))
+            standard = (cen[:, 0] < xb) & (cen[:, 1] > yb) & (np.abs(cen[:, 1:2] - kd[None, :]).min(axis=1) > 0.5 * args.ditch_strips)
+            assert np.abs(zsub[standard] - SLOPE * cen[standard, 1:2]).max() < 0.5 * SLOPE * SPACING, "a standard cell is not on the plane"
+            zsub[standard] = SLOPE * cen[standard, 1:2]
+            tables = SubgridTables(zsub, area, nsub)
+            ez, ein = mixed_cells.edge_rows(domain, tables, edge_bed_no_channel_cells(bed, 5.0), edge_bed_no_channel_cells(manning),
+                                            args.edge_nsub, standard)
+            print(f"==> Mixed cells: {int(standard.sum()):,} standard (the ground between the ditch strips), {int((~standard).sum()):,} subgrid", flush=True)
+        elif chan_cells and not wide:
             ez, ein = edge_subface_beds(domain, tables, args.edge_nsub, ground_side(bed), ds=0.1, manning=ground_side(manning))
         else:
             ez, ein = edge_subface_beds(domain, tables, args.edge_nsub, edge_bed_no_channel_cells(bed, 5.0), ds=0.1,
@@ -519,6 +560,8 @@ def main():
                                       edge_z=ez, cap_exponent=0.0, drain_limiter=True, edge_invn=ein,
                                       tensor=args.tensor, tensor_form=args.tensor_form)
         op.set_initial_level(np.maximum(tables.zmin, OUTLET))
+        if args.mixed:
+            mix = mixed_cells.Mixed_cells(domain, op, standard, np.tile([0.0, SLOPE], (n, 1)), slope_subgrid=args.slope_subgrid)
 
     # discharge down each channel just before the corner: the mean over whole cells of the channel
     w, xm, ym = stage.centroid_values, domain.quantities["xmomentum"].centroid_values, domain.quantities["ymomentum"].centroid_values
@@ -613,6 +656,8 @@ def main():
                                 out_over_rain=float((la[:, 5] / la[:, 4]).mean()), east_m3s=float(la[:, 6].mean()),
                                 south_m3s=float(la[:, 7].mean()), east_share=float(la[:, 6].mean() / (la[:, 6].mean() + la[:, 7].mean())),
                                 held_m3=vol, ground_depth_mm=float(1000 * ((w - z) * area)[ground].sum() / area[ground].sum())))
+            if sub and standard.any():
+                summary[-1]["standard_depth_mm"] = float(1000 * ((w - z) * area)[standard].sum() / area[standard].sum())
             s = summary[-1]
             print(f"==> {args.rains[k]:g} mm/h: {'steady' if steady else 'NOT steady'} after {s['hours']:.2f} h; outflow/rain "
                   f"{s['out_over_rain']:.3f}; east share {100*s['east_share']:.1f}%", flush=True)
