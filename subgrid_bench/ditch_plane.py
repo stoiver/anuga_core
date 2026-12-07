@@ -66,6 +66,7 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
+HOOK = None          # an analysis script may set this: called with main's locals once the set-up is complete, in place of the run
 SIDE, SLOPE = 1000.0, 0.001
 SPACING, WIDTH, DEPTH = 25.0, 0.8, 0.5
 CHANNEL, CHANNEL_DEPTH = 1.0, 1.0
@@ -77,8 +78,71 @@ PAPER = {"reference (paper)": (97.6, 97.5, 70.0), "isotropic (paper)": (6.8, 6.8
          "subgrid, coarse (paper)": (98.7, 98.6, 71.1)}
 
 
-def make_bed(ditches=True):
-    """bed(x, y), manning(x, y) of the plane; ditches=False leaves the tilted plane and the two channels."""
+def ditch_score(state, ref, alpha=None):
+    """Ditch depths of a saved state of a subgrid run against the reference's (both the npz files a run saves),
+    the score of record at low rain since 2026-12-05 (the reference's sheet between the ditches is not converged,
+    so held volume and the band are not; its ditches are).
+
+    For each of the 39 ditches the depth of water in it at x = 37.5 m and its mean over x = 12.5, 37.5, ... 962.5.
+    Run: the level of the cell that holds the point of the ditch, plus alpha x SLOPE x (the ditch's y - the
+    centroid's) for a tilted cell. Reference: its ditch cells (one across), interpolated in x. A ditch is "free"
+    when the reference's east channel at its mouth stands no more than 50 mm above the ditch's bed, "backed up" otherwise;
+    the two groups are scored apart (at 3.6 mm/h their errors cancel in the held volume), the ditch below the
+    north wall (y 975) apart from both.
+    Returns a dict (depths in mm): per group the count, the reference's and the run's mean depth at x 37.5, and
+    the mean, least and largest of (run - reference) of the ditches' mean depths; `rows` holds every ditch."""
+    r, c = np.load(ref), np.load(state)
+    x, y, w, z, a = [r[k] for k in ("x", "y", "stage", "elevation", "area")]
+    nodes, tris, W, cy = c["nodes"], c["tris"], c["stage"], c["y"]
+    al = np.zeros(len(W)) if alpha is None else np.load(alpha)
+    xs = np.arange(12.5, 980.0, SPACING)
+    v = nodes[tris]
+    rows = []
+    for k in range(1, int(SIDE / SPACING)):
+        yd = k * SPACING
+        zb = SLOPE * yd - DEPTH
+        m = (np.abs(y - yd) < 0.5 * WIDTH) & (x < XE) & (z < zb + 0.01)
+        o = np.argsort(x[m])
+        hr = np.interp(xs, x[m][o], (w - z)[m][o])
+        near = np.flatnonzero((v[:, :, 1].min(axis=1) <= yd) & (v[:, :, 1].max(axis=1) >= yd))
+        hc = np.full(len(xs), np.nan)
+        for i, xx in enumerate(xs):
+            p = np.array([xx, yd])
+            t = v[near]
+            e, f = [t[:, (j + 1) % 3] - t[:, j] for j in range(3)], [p - t[:, j] for j in range(3)]
+            d1, d2, d3 = [e[j][:, 0] * f[j][:, 1] - e[j][:, 1] * f[j][:, 0] for j in range(3)]
+            inside = near[((d1 >= 0) & (d2 >= 0) & (d3 >= 0)) | ((d1 <= 0) & (d2 <= 0) & (d3 <= 0))]
+            if len(inside):
+                q = inside[0]
+                hc[i] = W[q] + al[q] * SLOPE * (yd - cy[q]) - zb
+        ch = (x > XE) & (np.abs(y - yd) < 2.0)
+        free = bool(np.average(w[ch], weights=a[ch]) <= zb + 0.05)        # the reference ditch stands about 50 mm deep at a free mouth
+        rows.append(dict(y=float(yd), free=free, ref_x37=float(1e3 * hr[1]), run_x37=float(1e3 * hc[1]),
+                         ref_mean=float(1e3 * hr.mean()), run_mean=float(1e3 * np.nanmean(hc))))
+    out = dict(rows=rows, wall=rows[-1])       # the last ditch (y 975, below the north wall) is reported apart
+    for name, sel in (("free", True), ("backed", False)):
+        g = [q for q in rows[:-1] if q["free"] == sel]
+        d = np.array([q["run_mean"] - q["ref_mean"] for q in g])
+        out[name] = (dict(count=len(g), ref_x37=float(np.mean([q["ref_x37"] for q in g])), run_x37=float(np.mean([q["run_x37"] for q in g])),
+                          diff_mean=float(d.mean()), diff_min=float(d.min()), diff_max=float(d.max())) if g else dict(count=0))
+    return out
+
+
+def ditch_score_line(sc):
+    parts = []
+    for name, label in (("free", "free ditches"), ("backed", "backed-up ditches")):
+        g = sc[name]
+        parts.append(f"{label}: none" if not g["count"] else
+                     f"{g['count']} {label}: depth at x 37 {g['run_x37']:.1f} mm (reference {g['ref_x37']:.1f}), mean depth less the reference's "
+                     f"{g['diff_mean']:+.1f} mm ({g['diff_min']:+.1f} to {g['diff_max']:+.1f})")
+    q = sc["wall"]
+    parts.append(f"ditch y {q['y']:g} (north wall): {q['run_x37']:.1f} mm at x 37 (reference {q['ref_x37']:.1f})")
+    return "; ".join(parts)
+
+
+def make_bed(ditches=True, stop=None):
+    """bed(x, y), manning(x, y) of the plane; ditches=False leaves the tilted plane and the two channels.
+    stop (a diagnostic): the ditches end at x = stop (their mouths stay open on that line), plain ground beyond."""
     def parts(x, y):
         x, y = np.asarray(x, float), np.asarray(y, float)
         chan = (x >= XE) | (y <= YS)
@@ -86,6 +150,8 @@ def make_bed(ditches=True):
         ditch = (np.abs(y - k * SPACING) < 0.5 * WIDTH) & (k >= 1) & (k <= SIDE / SPACING - 1) & ~chan
         if not ditches:
             ditch = np.zeros(ditch.shape, bool)
+        if stop is not None:
+            ditch = ditch & (x <= stop + 1e-6)
         return x, y, chan, k, ditch
 
     def bed(x, y):
@@ -230,7 +296,8 @@ def plane_mesh(xs, ys, chan=2.0, jitter=0.0, seed=1, yscale=1.0, channel_cells=T
     return pts, tri, tags
 
 
-def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corner=False, ditch_strip=None, ditch_chan=None):
+def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corner=False, ditch_strip=None, ditch_chan=None,
+                  corner_parts=0, corner_reach=200.0, corner_gap=0.0):
     """The coarse subgrid mesh in rows, from anuga.create_domain_from_regions with a size field.
 
     Breaklines, which no cell crosses: the banks of the strip of width `strip` that holds each channel; the banks
@@ -257,6 +324,14 @@ def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corn
     between two ditches has cells of its own (for mixed cells: mixed_cells.py). The lines are then the two banks of
     each strip.
 
+    corner_parts (with wide_corner): within corner_reach of the outlet corner the strip cells are shorter: each 25 m
+    of the east strip between two row lines is cut into this many (4: 6.25 m; 8: 3.125 m; not 5, which puts a node on
+    each ditch), with the same nodes on the bank and on the wall, and the south strip likewise in x. The size field is
+    left alone, so the ground is refined only as far as the bank's nodes make Triangle do it. corner_gap: the bank's
+    nodes nearest a ditch lie this far either side of it, so that the ground cell beside the bank that holds the
+    ditch's mouth is 2 * corner_gap long. With equal parts of 3.125 m that cell is 5 to 9 m2, the ditch is a third
+    of it, and fit_planes gives it a plane tilted at 0.3.
+
     Size field: cells of area strip * chan / 2 along the banks, growing away from them at `grade` (metres of edge
     a metre) to ground cells of area cell * SPACING / 2."""
     import anuga
@@ -272,12 +347,29 @@ def region_domain(cell, strip, chan, grade=1.0, below=0.4, south=None, wide_corn
         rows = np.sort(np.r_[kd - 0.5 * ditch_strip, kd + 0.5 * ditch_strip])
         high, n = SPACING - ditch_strip, max(int(round(xb / ditch_chan)), 1)
     mouths = [[xb, 0.0], [SIDE, 0.0], [SIDE, yb]] if wide_corner else [[xb, 0.0], [XE, 0.0], [SIDE, 0.0], [SIDE, YS], [SIDE, yb]]
-    polygon = [[0.0, 0.0]] + mouths + [[SIDE, SIDE], [xb, SIDE], [0.0, SIDE]] + [[0.0, y] for y in rows[::-1]] + [[0.0, yb]]
-    outlet = [1, 2] if wide_corner else [2, 3]           # the boundary segments that hold the mouths of the channels
+    fy, fx = [], []
+    if corner_parts:
+        assert wide_corner and not ditch_strip
+        hc = SPACING / corner_parts
+        knots = np.r_[yb, rows[rows < corner_reach + SPACING]]
+        if corner_gap:                                       # the bank's nodes nearest a ditch lie corner_gap either side of it
+            kd = SPACING * np.arange(1, int(SIDE / SPACING))
+            kd = kd[(kd > knots[0]) & (kd < knots[-1])]
+            knots = np.sort(np.r_[knots, kd - corner_gap, kd + corner_gap])
+        fy = [float(v) for a, b in zip(knots[:-1], knots[1:]) for v in a + (b - a) * np.arange(1, max(int(round((b - a) / hc)), 1) + 1) / max(int(round((b - a) / hc)), 1)]
+        if corner_gap:
+            fy = [v for v in fy if np.abs(v - kd).min() > 0.5 * corner_gap]      # one cell across each ditch
+        m = int(round(corner_reach / hc))
+        fx = [float(v) for v in xb - hc * np.arange(m, 0, -1)]
+    wy, wx = fy, fx
+    polygon = ([[0.0, 0.0]] + [[x, 0.0] for x in wx] + mouths + [[SIDE, y] for y in wy] + [[SIDE, SIDE], [xb, SIDE], [0.0, SIDE]]
+               + [[0.0, y] for y in rows[::-1]] + [[0.0, yb]])
+    outlet = [1 + len(wx), 2 + len(wx)] if wide_corner else [2, 3]   # the boundary segments that hold the mouths of the channels
     tags = {"outlet": outlet, "wall": [i for i in range(len(polygon)) if i not in outlet]}
     row_lines = [[[x, y] for x in np.unique(np.r_[0.0, xb / n * (np.arange(n) + 0.5 * (k % 2)), xb])] for k, y in enumerate(rows)]
     if wide_corner:
-        banks = [[[xb, 0.0], [xb, yb]] + [[xb, y] for y in rows] + [[xb, SIDE]], [[0.0, yb], [xb, yb], [SIDE, yb]]]
+        banks = [[[xb, 0.0], [xb, yb]] + [[xb, y] for y in sorted(set(rows.tolist()) | set(fy))] + [[xb, SIDE]],
+                 [[0.0, yb]] + [[x, yb] for x in fx] + [[xb, yb], [SIDE, yb]]]
         cut = [[[xb, yb], [SIDE, 0.0]]]                  # the corner square, cut so that each half holds one mouth
     else:
         banks = [[[xb, 0.0], [xb, YS], [xb, yb]] + [[xb, y] for y in rows] + [[xb, SIDE]],      # bank of the east strip
@@ -356,12 +448,18 @@ def cell_samples(nodes, tri, bed, manning, m, over=64):
     return z, n
 
 
-def strip_tensor(tables, nodes, tri, cen, bed, manning, nlev=48, floor=1.0e-3, top=0.5, strip=CHANNEL):
+def strip_tensor(tables, nodes, tri, cen, bed, manning, nlev=48, floor=1.0e-3, top=0.5, strip=CHANNEL, fall=None):
     """The tensor for strips along x, as the ratio to the cell's conveyance: (xx, xy, yy) = (1, 0, K_T / Kc),
-    K_T = mean over y of (k^-2), to the power -1/2: strips in series. Channel cells keep the identity."""
+    K_T = mean over y of (k^-2), to the power -1/2: strips in series. Channel cells keep the identity.
+    fall (per cell): the slope in y of the cell's plane, taken off the bed as in a planar cell's own table; a third
+    of the levels then lie below the highest ground and the rest crowd just above it, where K_T rises from nothing."""
     ncell = len(tri)
     zmax = tables.z[:, -1]
     lev = tables.zmin[:, None] + (zmax - tables.zmin + top)[:, None] * np.linspace(0.0, 1.0, nlev)[None, :] ** 1.0
+    if fall is not None:
+        low = nlev // 3
+        lev = np.concatenate([tables.zmin[:, None] + (zmax - tables.zmin)[:, None] * np.linspace(0.0, 1.0, low, endpoint=False)[None, :],
+                              zmax[:, None] + top * np.linspace(0.0, 1.0, nlev - low)[None, :] ** 3], axis=1)
     R = np.zeros((ncell, nlev, 3))
     R[:, :, 0] = 1.0
     R[:, :, 2] = 1.0
@@ -372,12 +470,19 @@ def strip_tensor(tables, nodes, tri, cen, bed, manning, nlev=48, floor=1.0e-3, t
     for c in np.flatnonzero(ground):
         y = y0[c] + s * (y1[c] - y0[c])
         zb, inv = bed(np.full(y.shape, cen[c, 0]), y), 1.0 / manning(np.full(y.shape, cen[c, 0]), y)
+        if fall is not None:
+            zb = zb - fall[c] * (y - cen[c, 1])
         h = lev[c][:, None] - zb[None, :]
         wet = (h > 0.0).all(axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):
             kt = np.where(wet, np.mean((np.maximum(h, 1e-12) ** (5.0 / 3.0) * inv) ** -2.0, axis=1) ** -0.5, 0.0)
             R[c, :, 2] = np.clip(np.where(kc[c] > 0.0, kt / kc[c], 0.0), floor, 1.0)
     return np.ascontiguousarray(lev), np.ascontiguousarray(R)
+
+
+def _mc_cap():
+    import mixed_cells
+    return mixed_cells.EDGE_CAP
 
 
 def main():
@@ -397,12 +502,34 @@ def main():
                     "--chan is then the length of the strip cells; no jitter")
     ap.add_argument("--grade", type=float, default=1.0, help="--size-field: growth of the cells away from the banks of the strip")
     ap.add_argument("--row-south", type=float, help="--size-field: row lines this many metres south of each ditch (default: 10 m)")
+    ap.add_argument("--ditch-stop-bank", action="store_true", help="a diagnostic (subgrid runs): the ditches end at the bank line x = SIDE - strip, so the strip cells hold no ditch water; the mouths stay open on the bank edges")
     ap.add_argument("--wide-corner", action="store_true", help="--size-field: no channel-only cells at the outlet corner")
+    ap.add_argument("--corner-parts", type=int, default=0, help="--size-field --wide-corner: strip cells 25 m / this long within --corner-reach of the outlet corner")
+    ap.add_argument("--corner-reach", type=float, default=200.0)
+    ap.add_argument("--corner-gap", type=float, default=0.0, help="--corner-parts: the bank's nodes nearest a ditch lie this far either side of it")
     ap.add_argument("--ditch-strips", type=float, help="--size-field: every ditch in a strip of cells this wide, the ground between in cells of its own")
     ap.add_argument("--ditch-chan", type=float, default=6.25, help="--ditch-strips: length of the cells of a ditch strip")
     ap.add_argument("--mixed", action="store_true", help="--ditch-strips: standard second-order cells on the ground between the strips "
                     "(mixed_cells.py; compute mode legacy)")
     ap.add_argument("--slope-subgrid", action="store_true", help="--mixed: a sloping level in the subgrid cells")
+    ap.add_argument("--edge-breaks", action="store_true", help="--planar: the subfaces of an edge are placed where its bed steps (at most --edge-nsub), not at equal lengths")
+    ap.add_argument("--split-rule", choices=["fixed", "friction"], default="friction", help="the share across the ditches: the fixed factor, or weighted by the friction slope across (rest by conveyance)")
+    ap.add_argument("--split-relax", type=float, default=0.0, help="--split-rule friction: time (s) over which the weight moves")
+    ap.add_argument("--var-tilt", action=argparse.BooleanOptionalAction, default=None, help="the variable-tilt planar cell (mixed_cells.Tilt_tables), the default planar cell since 2026-12-04; --no-var-tilt gives the plain planar cell of the earlier runs")
+    ap.add_argument("--ground-fit", action="store_true", help="planar: the plane by mixed_cells.fit_planes_ground (the channel left out), 2026-12-04")
+    ap.add_argument("--tilt-sheet", type=int, choices=[0, 1, 2, 3], default=0, help="variable tilt: 1 a cell whose water does not reach its plane anywhere takes no one-sided neighbour for alpha; 2 such a cell has alpha 0 (mixed_cells.TILT_SHEET)")
+    ap.add_argument("--edge-cap", type=int, choices=[0, 1, 2, 3], default=0, help="the discharge a side sends through an edge is at most |q| x area / inradius (mixed_cells.EDGE_CAP): 1 applied, 2 counted only")
+    ap.add_argument("--tilt-over", type=int, default=0, help="storage study: the variable-tilt cell's storage from samples x this many points a cell (0: 64, as it was)")
+    ap.add_argument("--tilt-store", type=int, default=2, choices=[0, 1, 2], help="variable-tilt tables: 2 (the default since 2026-12-06) sample arrays for the planar cells only and without the unsorted samples (same numbers but for rounding); 1 for the planar cells only (same numbers); 0 as they were")
+    ap.add_argument("--kc-floor", type=float, default=1.0, help="variable tilt: the planar table's conveyance is never less than this share of the conveyance of the cell's own storage samples (1: the default since 2026-12-05; 0.5: 2026-12-04; 0: off, as before)")
+    ap.add_argument("--ditch-slope", type=int, default=0, help="experiment (2026-12-05, off): the water of a variable-tilt cell that holds a ditch slopes along the ditch by its one-level share (mixed_cells.DITCH_SLOPE); 1: always, 2: only with its water below its plane; 3, 4: as 1, 2 with the direction from the cell's own bed (cells whose low ground is not a line across them are not marked; 5: as 4 with only the neighbours along the ditch)")
+    ap.add_argument("--wall-mirror", choices=["point", "normal"], default="normal", help="the image of a cell behind a boundary edge, for its gradients: across the wall's line (normal, the default since 2026-12-05), or through the middle of the edge (point, as before)")
+    ap.add_argument("--tilt-ramp", type=float, nargs=2, default=[0.1, 0.5], help="variable tilt: no tilt below the first share of the plane's slope, all of it from the second (the second below about 0.6: the planar steady state asks for 0.62 and up)")
+    ap.add_argument("--planar-friction", choices=["coupled", "uncoupled", "paths"], default="paths",
+                    help="--planar: the tensor friction as |K^-1 q| K^-1 q; each axis alone; or a sheet and a channel beside it")
+    ap.add_argument("--planar", action="store_true", help="--size-field --ditch-rows: the ground cells are planar subgrid cells (mixed_cells.py: "
+                    "a reference plane each, tables on the bed less the plane, the whole strip tensor as friction, the southward "
+                    "discharge shared evenly along an edge); compute mode legacy")
     ap.add_argument("--mesh-only", action="store_true", help="save the mesh (mesh.npz) and stop")
     ap.add_argument("--tangential-upwind", action="store_true", help="subgrid: the tangential upwind flux, as the standard solver has")
     ap.add_argument("--dx", type=float, default=2.5, help="reference: cell length along the ditches (m)")
@@ -424,20 +551,32 @@ def main():
     ap.add_argument("--tol", type=float, default=0.005, help="steady: outflow within this of the rain for 30 min")
     ap.add_argument("--smoke", type=float, help="stop after this many minutes (a check of the set-up)")
     args = ap.parse_args()
+    import mixed_cells as _mc
+    _mc.KC_FLOOR = float(args.kc_floor)
+    _mc.TILT_OVER, _mc.TILT_STORE = int(args.tilt_over), int(args.tilt_store)
+    _mc.EDGE_CAP = int(args.edge_cap)
+    _mc.WALL_MIRROR = args.wall_mirror
+    _mc.DITCH_SLOPE = args.ditch_slope
+    _mc.TILT_SHEET = int(args.tilt_sheet)
+    if args.var_tilt is None:
+        args.var_tilt = bool(args.planar)          # the default planar cell
 
     import anuga
     sub = not (args.reference or args.flat)
-    bed, manning = make_bed(ditches=not args.flat)
+    bed, manning = make_bed(ditches=not args.flat, stop=SIDE - args.strip if args.ditch_stop_bank else None)
     made = None
     if args.size_field:
         assert sub and (args.ditch_rows or args.ditch_strips) and not args.no_channel_cells and args.strip > CHANNEL, "--size-field: for the strip mesh in rows"
         chan_cells, strip = True, args.strip
         made = region_domain(args.cell, strip, args.chan, args.grade, south=args.row_south, wide_corner=args.wide_corner,
-                             ditch_strip=args.ditch_strips, ditch_chan=args.ditch_chan)
+                             ditch_strip=args.ditch_strips, ditch_chan=args.ditch_chan, corner_parts=args.corner_parts, corner_reach=args.corner_reach, corner_gap=args.corner_gap)
         pts, tri, tags = made.nodes, made.triangles, made.boundary
         name = args.name or f"sub{args.cell:g}_rows_strip{strip:g}_sf" + (f"_{args.tensor_form}" if args.tensor else "")
     if args.mixed:
         assert args.size_field and args.ditch_strips and not args.tensor, "--mixed: with --size-field --ditch-strips, no tensor"
+        args.mode = "legacy"
+    if args.planar:
+        assert args.size_field and args.ditch_rows and not args.ditch_strips and not args.tensor and not args.mixed, "--planar: with --size-field --ditch-rows"
         args.mode = "legacy"
     elif args.reference:
         xs, ys = reference_lines(args.dx, args.rows, WIDTH / args.rows, 6.5)
@@ -519,6 +658,27 @@ def main():
             ez, ein = mixed_cells.edge_rows(domain, tables, edge_bed_no_channel_cells(bed, 5.0), edge_bed_no_channel_cells(manning),
                                             args.edge_nsub, standard)
             print(f"==> Mixed cells: {int(standard.sum()):,} standard (the ground between the ditch strips), {int((~standard).sum()):,} subgrid", flush=True)
+        elif args.planar:
+            import mixed_cells
+            planar = (cen[:, 0] < xb) & (cen[:, 1] > yb)
+            plane_c, plane = mixed_cells.fit_planes(nodes, tris, bed)
+            if args.ground_fit:
+                # the plane fitted to the ground with what lies over 0.1 m below it left out; the rule (kept >= 0.5 of the samples, slope <= 0.05) is reported, not applied here
+                plane_c, plane, kept_g = mixed_cells.fit_planes_ground(nodes, tris, bed)
+                rule_g = (kept_g >= 0.5) & (np.hypot(*plane.T) <= 0.05)
+                print(f"==> ground fit: by the rule planar {int(rule_g.sum()):,} of {len(rule_g):,} cells; of the run's planar cells {int((rule_g & planar).sum()):,} of {int(planar.sum()):,} (kept at least {kept_g[planar].min():.3f}); of its one-level cells the rule would make planar {int((rule_g & ~planar).sum()):,} of {int((~planar).sum()):,} (not done)", flush=True)
+            plane[~planar] = 0.0
+            print(f"==> Planar cells: {int(planar.sum()):,} ground cells; planes within {1000*np.abs(plane_c - SLOPE*cen[:, 1])[planar].max():.3f} mm of the "
+                  f"ground at the centroid, gradient within {np.abs(plane - [0.0, SLOPE])[planar].max():.1e}", flush=True)
+            zp, npl = mixed_cells.planar_samples(nodes, tris, bed, manning, args.samples, plane)
+            zsub[planar], nsub[planar] = zp[planar], npl[planar]
+            tables = SubgridTables(zsub, area, nsub)
+            tables.tlev, tables.tR = strip_tensor(tables, nodes, tris, cen, bed, manning, nlev=64, floor=args.tensor_floor, strip=strip, fall=plane[:, 1])
+            if args.edge_breaks:
+                ez, ein, ew = mixed_cells.edge_rows_breaks(domain, tables, edge_bed_no_channel_cells(bed, 5.0), edge_bed_no_channel_cells(manning), args.edge_nsub, clamp=~planar)
+                print(f"==> Subfaces at the steps of the bed: {(ew > 0).sum(axis=1).mean():.1f} an edge on average, at most {args.edge_nsub}", flush=True)
+            else:
+                ez, ein = mixed_cells.edge_rows(domain, tables, edge_bed_no_channel_cells(bed, 5.0), edge_bed_no_channel_cells(manning), args.edge_nsub, clamp=~planar)
         elif chan_cells and not wide:
             ez, ein = edge_subface_beds(domain, tables, args.edge_nsub, ground_side(bed), ds=0.1, manning=ground_side(manning))
         else:
@@ -556,12 +716,20 @@ def main():
     state = {"rate": args.rains[0] / 3.6e6}
     anuga.Rate_operator(domain, rate=lambda t: state["rate"])
     if sub:
+        if args.var_tilt:
+            assert args.planar, "--var-tilt: with --planar"
+            tables = mixed_cells.tilt_tables(tables, nodes, tris, bed, manning, plane, args.samples, planar=planar)
         op = Subgrid_storage_operator(domain, tables, cap_min_fraction=0.0, cfl=0.5, conveyance_friction=True,
                                       edge_z=ez, cap_exponent=0.0, drain_limiter=True, edge_invn=ein,
                                       tensor=args.tensor, tensor_form=args.tensor_form)
         op.set_initial_level(np.maximum(tables.zmin, OUTLET))
         if args.mixed:
             mix = mixed_cells.Mixed_cells(domain, op, standard, np.tile([0.0, SLOPE], (n, 1)), slope_subgrid=args.slope_subgrid)
+        if args.planar:
+            mix = mixed_cells.Mixed_cells(domain, op, standard, plane, planar=planar, plane_c=plane_c,
+                                          split=np.where(planar[:, None], [-1.0, 1.0], -1.0), tensor_full=True,
+                                          widths=ew if args.edge_breaks else None, friction_form=args.planar_friction,
+                                          split_rule=args.split_rule, split_relax=args.split_relax, vtilt=args.var_tilt, tilt_ramp=tuple(args.tilt_ramp))
 
     # discharge down each channel just before the corner: the mean over whole cells of the channel
     w, xm, ym = stage.centroid_values, domain.quantities["xmomentum"].centroid_values, domain.quantities["ymomentum"].centroid_values
@@ -619,6 +787,8 @@ def main():
         qs = float((xm[south] * area[south]).sum() / area[south].sum()) * CHANNEL
         return qe, qs, float(((w - z) * area).sum())
 
+    if HOOK is not None:
+        return HOOK(locals())
     rows, summary = [], []
     k, t_stage, b_prev, t_prev, nsteps, wall0 = 0, 0.0, 0.0, 0.0, 0, time.time()
     final = args.max_hours * 3600.0 * len(args.rains)
@@ -635,7 +805,9 @@ def main():
         sect_rows.append([t, args.rains[k], rain, qout] + sections())
         if abs(t / 1800.0 - round(t / 1800.0)) < 1e-9:
             print(f"   {t/3600:6.2f} h  rain {args.rains[k]:g} mm/h  steps {nsteps:9d}  held {vol:9.0f} m3  out/rain {qout/rain:6.3f}  "
-                  f"east {qe:6.3f}  south {qs:6.3f} m3/s  east share {100*frac:5.1f}%  wall {time.time()-wall0:6.0f} s", flush=True)
+                  f"east {qe:6.3f}  south {qs:6.3f} m3/s  east share {100*frac:5.1f}%  wall {time.time()-wall0:6.0f} s"
+                  + (f"  alpha: planar cells at 0 / between / 1: {int((tables.alpha[tables.planar] <= 0).sum())} / "
+                     f"{int(((tables.alpha > 0) & (tables.alpha < 1) & tables.planar).sum())} / {int((tables.alpha[tables.planar] >= 1).sum())}" if sub and args.var_tilt else ""), flush=True)
         if args.smoke:
             hh = w - z
             sp = np.hypot(xm, ym) / np.maximum(hh, 1e-3)
@@ -658,11 +830,22 @@ def main():
                                 held_m3=vol, ground_depth_mm=float(1000 * ((w - z) * area)[ground].sum() / area[ground].sum())))
             if sub and standard.any():
                 summary[-1]["standard_depth_mm"] = float(1000 * ((w - z) * area)[standard].sum() / area[standard].sum())
+            if sub and args.var_tilt:
+                al = tables.alpha[tables.planar]
+                summary[-1].update(alpha_planar_cells=int(len(al)), alpha_at_0=int((al <= 0).sum()), alpha_at_1=int((al >= 1).sum()), alpha_mean=float(al.mean()))
+                np.save(outdir / f"alpha_{args.rains[k]:g}.npy", tables.alpha.copy())
             s = summary[-1]
             print(f"==> {args.rains[k]:g} mm/h: {'steady' if steady else 'NOT steady'} after {s['hours']:.2f} h; outflow/rain "
                   f"{s['out_over_rain']:.3f}; east share {100*s['east_share']:.1f}%", flush=True)
             np.savez_compressed(outdir / f"state_{args.rains[k]:g}.npz", x=cen[:, 0], y=cen[:, 1], area=area,
-                                stage=w.copy(), elevation=z.copy(), xmom=xm.copy(), ymom=ym.copy())
+                                stage=w.copy(), elevation=z.copy(), xmom=xm.copy(), ymom=ym.copy(),
+                                **(dict(inflow=domain._subgrid_slot_flux[:, 0].reshape(n, 3).copy(), neighbours=domain.neighbours.copy(),
+                                        nodes=nodes, tris=tris) if getattr(domain, "_subgrid_slot_flux", None) is not None else {}))
+            refstate = args.out / "ref" / f"state_{args.rains[k]:g}.npz"
+            if sub and refstate.exists() and getattr(domain, "_subgrid_slot_flux", None) is not None and not args.flat:
+                sc = ditch_score(outdir / f"state_{args.rains[k]:g}.npz", refstate, outdir / f"alpha_{args.rains[k]:g}.npy" if args.var_tilt else None)
+                summary[-1]["ditch_score"] = {g: sc[g] for g in ("free", "backed", "wall")}
+                print(f"==> {args.rains[k]:g} mm/h ditch depths: {ditch_score_line(sc)}", flush=True)
             k += 1
             if k == len(args.rains):
                 break
@@ -681,6 +864,12 @@ def main():
     json.dump(dict(name=name, ncell=int(n), steps=int(nsteps), wall_s=time.time() - wall0, mode=args.mode,
                    args={a: (str(v) if isinstance(v, Path) else v) for a, v in vars(args).items()}, stages=summary),
               open(outdir / "summary.json", "w"), indent=1)
+    if sub and _mc_cap():
+        g0 = ~((cen[:, 0] > xb) | (cen[:, 1] < yb))
+        mix.cap_report({"ground cells holding no ditch": g0 & (held == 0), "ground cells holding a ditch": g0 & (held > 0),
+                        "east strip cells with a ditch stub": (cen[:, 0] > xb) & (cen[:, 1] > yb) & (held > 0),
+                        "east strip cells without": (cen[:, 0] > xb) & (cen[:, 1] > yb) & (held == 0),
+                        "south strip and corner cells": cen[:, 1] < yb})
     print(f"==> Done: {nsteps:,} steps in {time.time()-wall0:,.0f} s; {outdir}", flush=True)
     return 0
 

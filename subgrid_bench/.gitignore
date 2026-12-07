@@ -6,6 +6,10 @@ __pycache__/
 *.npz
 *.log
 *.png
-results_meander/
+results_meander
 results_ditch/
 results_sheet/
+results_real/
+results_towradgi/
+results_valley/
+results_local_implicit/
