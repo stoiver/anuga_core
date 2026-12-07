@@ -6,7 +6,7 @@ every Stephen's call, the full log) is `claude/SUBGRID_BOARD_ARCHIVE_2026-12-07.
 the public Towradgi case only: no figures from the two licensed real catchments here (their results are local
 only; see the memory notes and the gitignored result folders).
 
-Last updated: 2026-12-07 23:50 AEDT.
+Last updated: 2026-12-08 04:40 AEDT.
 
 ## Now
 
@@ -30,6 +30,10 @@ GPU, 6,804 s. Scores: 48 flood marks (modelled peak minus surveyed), Pioneer Rd 
 | std_x4 | 69,308 | 1,101 | -0.087 / 0.265 / 0.338 | 29 / 41 | 0 | 4.08, 11.25, 10.66 | 0.823 | +0.149 |
 | std_sf15 (graded) | 89,959 | 1,135 | +0.042 / 0.306 / 0.410 | 28 / 40 | 1 | 4.23, 11.25, 10.57 | 0.834 | +0.208 |
 | std_sf20 (graded) | 82,199 | 963 | -0.004 / 0.273 / 0.337 | 31 / 39 | 0 | 4.22, 11.25, 10.57 | 0.862 | +0.299 |
+| std_x2_enq | 132,203 | 2,509 | -0.177 / 0.306 / 0.389 | 25 / 37 | 1 | 4.14, 11.25, 10.68 | 0.776 | +0.038 |
+| std_x4_enq | 69,308 | 1,091 | -0.085 / 0.265 / 0.338 | 28 / 41 | 0 | 4.09, 11.25, 10.67 | 0.822 | +0.143 |
+| std_sf15_enq | 89,959 | 1,137 | +0.052 / 0.314 / 0.416 | 26 / 40 | 1 | 4.25, 11.25, 10.57 | 0.832 | +0.206 |
+| std_sf20_enq | 82,199 | 831 | -0.001 / 0.277 / 0.342 | 31 / 39 | 0 | 4.17, 11.25, 10.62 | 0.861 | +0.300 |
 | subI (subgrid, run of record) | 18,112 | 1,724 | -0.408 / 0.472 / 0.569 | 17 / 26 | 11 | 4.07, 11.00, 10.58 | 0.581 | -0.141 |
 | subF (finer subgrid) | 25,736 | 1,854 | -0.390 / 0.452 / 0.544 | 18 / 31 | 10 | 4.14 | | |
 
@@ -51,7 +55,7 @@ GPU, 6,804 s. Scores: 48 flood marks (modelled peak minus surveyed), Pioneer Rd 
 - **Graded standard meshes** (`sf_mesh.py`): the step in x3 / x4 is set by ordinary creek-bank cells in the deep
   main stem, not slivers. Grading doubles the smallest step at equal cells (0.150 against 0.073 s) but the lower
   creek rises 0.3 to 0.5 m and the gauge rms goes from 0.50 to 0.82 / 0.94; x4 costs the same and is nearer.
-- **Standard runs and the culverts** (`culvert_enquiry.txt`, `culvert_setup_cmp.txt`): the supplied model gives no inverts and its enquiry points land on banks (12 of 22 perched over 1 m; Meadow St, Towradgi, 3.2 m). Each mesh lands them on different ground: on x3 the Meadow St point sat at 18.72 m and the culvert passed 187 of 749 ML. With enquiry points matched to the supplied model's ground (`go_stdenq.sh`, `std_x3_enq`) it passes 744 ML and the scores barely move (table): the artefact was local, and coarsening the standard mesh by 3 still costs almost nothing in the scores here.
+- **Standard runs and the culverts** (`culvert_enquiry.txt`, `culvert_setup_cmp.txt`): the supplied model gives no inverts and its enquiry points land on banks (12 of 22 perched over 1 m; Meadow St, Towradgi, 3.2 m). Each mesh lands them on different ground: on x3 the Meadow St point sat at 18.72 m and the culvert passed 187 of 749 ML. With enquiry points matched to the supplied model's ground (`go_stdenq.sh`, `std_x3_enq`) it passes 744 ML and the scores barely move (table): the artefact was local, and coarsening the standard mesh by 3 still costs almost nothing in the scores here. 2026-12-08: x2, x4, sf15 and sf20 rerun the same way (`*_enq` rows, same meshes byte for byte): marks move by 0.02 m or less, stream points by 0.01, every structure of 20 ML or more within half to twice the supplied volume except Angel St in sf20 (0.32); the graded-mesh conclusion stands (lower creek +0.33 / +0.46 m beside the marks, gauge rms 0.82 / 0.88 against 0.51).
 
 **Bench prototype (`subgrid_bench/mixed_cells.py`, `mixed_flux.c`), parked since 2026-12-06 behind Towradgi.**
 Defaults: the variable-tilt cell is the planar cell (`--planar`; 2026-12-04); `--kc-floor 1` with the grouped
