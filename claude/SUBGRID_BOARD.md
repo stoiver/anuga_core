@@ -46,8 +46,9 @@ GPU, 6,804 s. Scores: 48 flood marks (modelled peak minus surveyed), Pioneer Rd 
   Creek and floodplain are low together: not bank exchange.
 - **Marks:** reading them from downscaled levels changes nothing (it is the existing reading); dry marks taking
   the nearest wet pixel within 10 m recovers 0.08 m (subA -0.422 to -0.344; supplied -0.163)
-  (`mark_downscale.txt`). The rest is ground the single cell level does not reach: a limit of one level a cell.
-- **Discharge** (structure logs, `section_q.txt`): at the four main-stem bridges subI's peak flow is within 5% of
+  (`mark_downscale.txt`). Most of the rest follows the creek: at the 33 marks wet in both, subI is -0.128 m and the creek beside them
+  -0.100 m (`floodplain_diag.txt`, subI block).
+- **Discharge** (structure logs, `section_q.txt`): at the four main-stem bridges subI's peak flow is within 6% of
   the supplied model's, 4 to 7 min earlier; volume passed +8 to 20% by 6 h, equal by 24 h. Earlier delivery, same
   peak. Discharge from sww centroid momentum on a line is good on the supplied mesh (3%), poor on subgrid cells.
 - **First order and low_froude:** x3 first order reads +0.263 at the stream points with low_froude 0, +0.175
