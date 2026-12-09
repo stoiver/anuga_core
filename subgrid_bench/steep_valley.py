@@ -64,7 +64,7 @@ def build_mesh(args):
     import sheet_slope as SS
     SS.W, SS.LY = W, LY
     if args.mesh == "fine":
-        xc, half = args.xc, 12.0
+        xc, half = args.xc, args.fine_half
         inner = [[xc - half, 0.0], [xc + half, 0.0], [xc + half, LY], [xc - half, LY]]
         # the corner points of the inner strip must be points of the outline
         polygon = [[0.0, 0.0], [xc - half, 0.0], [xc + half, 0.0], [W, 0.0], [W, LY], [xc + half, LY], [xc - half, LY], [0.0, LY]]
@@ -132,8 +132,51 @@ def fall_samples(domain, bed, args, finder):
     # routed on the bed with a slight V (1 mm a metre) across the floor: on the level floor every column of pixels
     # drains straight down the valley on its own and none of them drains enough to be the stream (2026-12-09)
     zroute = zr + (1.0e-3 * np.abs(X - args.xc) if args.fall_route_v else 0.0)
-    fall = np.asarray(stream_fall(zroute.astype(float), own, seeds, pix, args.fall_area * 1.0e4, 0.25)[0], float).reshape(X.shape)
+    fall, strm, _, zf = stream_fall(zroute.astype(float), own, seeds, pix, args.fall_area * 1.0e4, 0.25)
+    fall = np.asarray(fall, float).reshape(X.shape)
     fall = np.where(own >= 0, fall, 0.0)
+    wide = np.zeros(len(domain), bool)
+    exitz = lowz = np.zeros(0)
+    if args.fall_floor is not None:
+        # experiment (2026-12-09): every cell whose lowest ground lies within fall_floor of the stream beside it takes the
+        # stream's fall abeam of each of its pixels, down to the stream's level abeam of the cell's lowest end
+        from scipy.ndimage import distance_transform_edt
+        iy, ix = distance_transform_edt(~np.asarray(strm, bool).reshape(X.shape), return_indices=True)[1]
+        zab = (np.asarray(zf, float).reshape(X.shape) - (1.0e-3 * np.abs(X - args.xc) if args.fall_route_v else 0.0))[iy, ix]
+        ok = own >= 0
+        exitz, hmin = np.full(len(domain), np.inf), np.full(len(domain), np.inf)
+        np.minimum.at(exitz, own[ok], zab[ok])
+        lowz = exitz.copy()
+        if args.fall_exit > 0.0:
+            # the exit level at the outflow edges (2026-12-09): the mean of the stream's level abeam of the cell's edges, each weighted by its
+            # length x its outward normal's component down the stream (the fall of the abeam level across the cell gives the direction)
+            nd, tr = domain.nodes, domain.triangles
+            n_ = len(domain)
+
+            def look(px, py):
+                return zab[np.clip((py / pix).astype(int), 0, len(ys) - 1), np.clip((px / pix).astype(int), 0, len(xs) - 1)]
+            Vx, Vy = nd[tr][:, :, 0], nd[tr][:, :, 1]
+            cx, cy = Vx.mean(axis=1, keepdims=True), Vy.mean(axis=1, keepdims=True)
+            zv = look(Vx + 0.05 * (cx - Vx), Vy + 0.05 * (cy - Vy))               # at the vertices, just inside
+            A_ = np.stack([Vx[:, 1] - Vx[:, 0], Vy[:, 1] - Vy[:, 0], Vx[:, 2] - Vx[:, 0], Vy[:, 2] - Vy[:, 0]], axis=1).reshape(n_, 2, 2)
+            grad = np.linalg.solve(A_, np.stack([zv[:, 1] - zv[:, 0], zv[:, 2] - zv[:, 0]], axis=1)[:, :, None])[:, :, 0]
+            nrm, el = np.asarray(domain.normals).reshape(n_, 3, 2), np.asarray(domain.edgelengths).reshape(n_, 3)
+            wgt = el * np.maximum(-(nrm * grad[:, None, :]).sum(axis=2), 0.0)
+            tt = (np.arange(8) + 0.5) / 8
+            ze = np.zeros((n_, 3))
+            for i in range(3):                                # edge i lies opposite vertex i
+                ax_, ay_, bx_, by_ = Vx[:, (i + 1) % 3], Vy[:, (i + 1) % 3], Vx[:, (i + 2) % 3], Vy[:, (i + 2) % 3]
+                ex_ = ax_[:, None] + tt * (bx_ - ax_)[:, None]
+                ey_ = ay_[:, None] + tt * (by_ - ay_)[:, None]
+                ze[:, i] = look(ex_ + 0.05 * (cx - ex_), ey_ + 0.05 * (cy - ey_)).mean(axis=1)
+            ws = wgt.sum(axis=1)
+            eout = np.where(ws > 0.0, (wgt * ze).sum(axis=1) / np.where(ws > 0.0, ws, 1.0), lowz)
+            exitz = np.where(np.isfinite(lowz), lowz + args.fall_exit * (eout - lowz), lowz)
+        np.minimum.at(hmin, own[ok], (zr - zab)[ok])
+        wide = hmin <= args.fall_floor
+        fall = np.where(ok & wide[np.maximum(own, 0)], zab - exitz[np.maximum(own, 0)], fall)     # with --fall-exit: negative below the exit level (beds raised to it)
+        if args.fall_exit <= 0.0:
+            fall = np.maximum(fall, 0.0)
     nodes, tris, n = domain.nodes, domain.triangles, len(domain)
     m, over = args.samples, 64
     u, v = halton(m * over, 2), halton(m * over, 3)
@@ -150,11 +193,19 @@ def fall_samples(domain, bed, args, finder):
     ez0, _ = edge_subface_beds(domain, tab0, args.edge_nsub, bed, ds=0.1, manning=lambda x, y: args.manning + 0.0 * np.asarray(x, float))
     lip = ez0.reshape(n, -1).min(axis=1)
     zlow = np.where(d > 0, np.maximum(z - d, np.minimum(lip[:, None], z)), z - d)
+    levelled = args.fall_floor is not None and args.fall_exit > 0.0
+    if levelled:
+        # the lip clamp is for the stream's own fall; a cell levelled to its outflow edges keeps its level floor
+        zlow = np.where(wide[:, None], z - d, zlow)
     def point_fall(px, py, cells):
         """The fall taken out of the bed at points in the given cells (the reading adds it back to the level)."""
         zp = bed(px, py)
         dp = fall[np.clip((py / pix).astype(int), 0, len(ys) - 1), np.clip((px / pix).astype(int), 0, len(xs) - 1)]
+        if levelled:
+            return np.where(wide[cells], dp, zp - np.where(dp > 0, np.maximum(zp - dp, np.minimum(lip[cells], zp)), zp - dp))
         return zp - np.where(dp > 0, np.maximum(zp - dp, np.minimum(lip[cells], zp)), zp - dp)
+    point_fall.wide, point_fall.zraw, point_fall.zlow, point_fall.over = wide, z, zlow, over
+    point_fall.exitz, point_fall.lowz = exitz, lowz
     return group(zlow), nsub, (z - zlow).max(axis=1), point_fall
 
 
@@ -167,6 +218,10 @@ def main():
     ap.add_argument("--fine-area", type=float, default=0.5)
     ap.add_argument("--outer-area", type=float, default=4.0)
     ap.add_argument("--floor", type=float, default=4.0)
+    ap.add_argument("--fine-half", type=float, default=12.0, help="mesh fine: the fine cells reach this far each side of the thalweg, m")
+    ap.add_argument("--inflow-wide", action="store_true", help="coarse meshes: the inflow enters the cells across the whole floor's width (default: the cells on the thalweg), as the fine mesh")
+    ap.add_argument("--fall-floor", type=float, default=None, help="subfall (experiment, 2026-12-09): every cell whose lowest ground is within this height (m) of the stream beside it "
+                    "takes the stream's fall abeam (default: only what drains into the stream inside the cell)")
     ap.add_argument("--side", type=float, default=0.2)
     ap.add_argument("--s0", type=float, default=0.02)
     ap.add_argument("--manning", type=float, default=0.04)
@@ -180,6 +235,12 @@ def main():
     ap.add_argument("--fall-pix", type=float, default=0.5)
     ap.add_argument("--fall-area", type=float, default=0.5, help="subfall: a stream drains at least this, ha")
     ap.add_argument("--fall-route-v", action=argparse.BooleanOptionalAction, default=True, help="subfall: route the stream on the bed with a slight V across the floor (--no-fall-route-v: the runs before 2026-12-09 10:30, where the floor's middle kept its fall)")
+    ap.add_argument("--fall-pool", action="store_true", help="subfall (experiment, 2026-12-09, off): the fall fades out where the water stands in a pool (pool_fall.py; legacy mode)")
+    ap.add_argument("--fp-ramp", type=float, nargs=2, default=[0.1, 0.5])
+    ap.add_argument("--fp-relax", type=float, default=30.0)
+    ap.add_argument("--fall-exit", type=float, default=0.0,
+                    help="with --fall-floor (experiment, 2026-12-09): 1 puts each fall cell's exit level at its outflow edges (their mean abeam stream level) and "
+                         "levels the cell's beds to it; 0 (default) the lowest abeam level in the cell; between: that share of the way")
     ap.add_argument("--tailwater", type=float, default=-2.0, help="stage held at the foot (default -2: a free fall); 3: a pool reaching 150 m up the valley")
     ap.add_argument("--still", type=float, default=None, help="a lake at rest: the foot closed and a still pool at this level at the start (use with --q 0)")
     ap.add_argument("--plane", choices=["fit", "stream"], default="fit", help="planar: every cell planar on the plane fitted to its bed (fit), or (experiment, 2026-12-09) only the cells that hold the stream, on a plane along the thalweg at the stream's slope, the rest one level a cell (stream)")
@@ -223,7 +284,7 @@ def main():
     domain.set_name(name)
     domain.set_store(False)
     domain.set_flow_algorithm("DE0")
-    mode = args.mode or ("legacy" if args.solver == "planar" or args.p1 or args.stream_frame else "unified")
+    mode = args.mode or ("legacy" if args.solver == "planar" or args.p1 or args.stream_frame or args.fall_pool else "unified")
     domain.set_compute_mode(mode)
     domain.set_low_froude(1)
     domain.set_tangential_upwind(True)
@@ -239,7 +300,8 @@ def main():
     if args.mesh == "fine":
         top = np.flatnonzero((np.abs(x - xc) < 0.5 * floor) & (y > LY - TOP))
     else:
-        top = np.unique(np.asarray(finder(np.full(len(ty), xc + 1.0e-3), ty)))
+        tx = (xc + np.arange(-0.5 * floor + 0.25, 0.5 * floor, 0.5)) if args.inflow_wide else np.array([xc + 1.0e-3])
+        top = np.unique(np.asarray(finder(np.repeat(tx, len(ty)), np.tile(ty, len(tx)))))
         top = top[top >= 0]
     atop = float(area[top].sum())
     anuga.Rate_operator(domain, rate=lambda t: q_in(t) / atop, indices=top)
@@ -247,7 +309,7 @@ def main():
         anuga.Rate_operator(domain, rate=rain)
 
     sub, vt, tables, mix, plane = args.solver != "std", False, None, None, np.zeros((n, 2))
-    point_fall, frame = None, None
+    point_fall, frame, pool = None, None, None
     info = {}
     if not sub:
         if args.order == 1:
@@ -293,6 +355,7 @@ def main():
         else:
             if args.solver == "subfall":
                 zsub, nsub, cut, point_fall = fall_samples(domain, bed, args, finder)
+                info.update(fall_floor_cells=int(point_fall.wide.sum()))
                 info.update(fall_cells=int((cut > 0.01).sum()), fall_max=float(cut.max()), fall_median=float(np.median(cut[cut > 0.01])) if (cut > 0.01).any() else 0.0)
                 print(f"==> stream fall: taken out of {info['fall_cells']} cells, median {info['fall_median']:.3f} m, largest {info['fall_max']:.3f} m", flush=True)
             else:
@@ -302,6 +365,13 @@ def main():
         op = Subgrid_storage_operator(domain, tables, cap_min_fraction=0.0, cfl=0.5, conveyance_friction=True, edge_z=ez,
                                       cap_exponent=0.0, drain_limiter=True, edge_invn=ein, tensor=False, tensor_form="flow")
         op.set_initial_level(tables.zmin if args.still is None else np.maximum(tables.zmin, args.still))
+        if args.fall_pool:
+            assert args.solver == "subfall" and mode == "legacy" and not args.p1 and not args.stream_frame
+            from pool_fall import Pool_fall
+            pool = Pool_fall(domain, op, tables, point_fall.zraw, point_fall.zlow, args.samples, point_fall.over, ramp=tuple(args.fp_ramp), relax=args.fp_relax)
+            if args.still is not None:
+                pool.initialise(np.full(n, args.still))
+                op.set_initial_level(np.maximum(tables.zmin, args.still))
         if args.stream_frame:
             assert args.solver == "subfall" and mode == "legacy" and not args.p1
             from stream_frame import Stream_frame
@@ -332,7 +402,24 @@ def main():
             return w[pc] + a[pc] * np.einsum("kj,kj->k", plane[pc], pxy - cen[pc])
         if frame is not None:
             return w[pc] + frame.alpha[pc] * pfall                           # the stream-frame surface
+        if pool is not None:
+            return w[pc] + pool.applied[pc] * pfall                          # the pool rule: the fall put back where the cell is a stream
         return w[pc] + pfall                                             # subfall: the stream's fall inside the cell put back (as the Towradgi readings)
+
+    # the level across the valley: points 1 m apart across, every 2 m along the reach
+    gx, gy = np.meshgrid(xc + np.arange(-45.0, 45.01, 1.0) + 1.0e-3, np.arange(REACH[0] + 1.0, REACH[1], 2.0))
+    gc = np.asarray(finder(gx.ravel(), gy.ravel()))
+    gbed = bed(gx.ravel(), gy.ravel())
+    gfall = point_fall(gx.ravel(), gy.ravel(), gc) if point_fall is not None else np.zeros(gx.size)
+    xsec = []
+
+    def cross_levels():
+        """mean over the reach, at each offset across: level less the floor's level there where the point is wet, and the wet share"""
+        lev = w[gc] + gfall * (pool.applied[gc] if pool is not None else 1.0)
+        wet = ((w - z)[gc] > 1.0e-3) & (lev > gbed + 1.0e-3)
+        rel = np.where(wet, lev - s0 * gy.ravel(), np.nan).reshape(gx.shape)
+        with np.errstate(all="ignore"):
+            return np.nanmean(rel, axis=0), wet.reshape(gx.shape).mean(axis=0), np.nanmean(np.where(wet, w[gc] - s0 * gy.ravel(), np.nan).reshape(gx.shape), axis=0)
 
     up = [y > s for s in SECTIONS]
     aup = np.array([area[m].sum() for m in up])
@@ -340,7 +427,8 @@ def main():
     print(f"==> {name}: {n:,} cells, mode {mode}; inflow into {len(top)} cells ({atop:.0f} m2); steps of {args.hold:g} s: Q {qs} m3/s, rain {rains} mm/h; "
           f"normal depth on the floor {[round(normal_depth(q, floor, side, s0, args.manning), 3) for q in qs]} m", flush=True)
 
-    times, vols, vtot, dts, profiles, steady = [], [], [], [], [], []
+    times, vols, vtot, dts, profiles, steady, dtw = [], [], [], [], [], [], []
+    rad = np.asarray(domain.radii)
     wall0, nsteps = time.time(), 0
     for t in domain.evolve(yieldstep=args.yieldstep, finaltime=nstep * args.hold):
         nsteps += domain.number_of_steps
@@ -348,10 +436,16 @@ def main():
             print(f"==> STOPPED: not finite at t = {t:g} s", flush=True)
             break
         vc = area * (w - z)
+        hh_ = np.maximum(w - z, 0.0)
+        with np.errstate(all="ignore"):
+            dtc = np.where(hh_ > 1.0e-3, rad / (np.hypot(xm, ym) / np.maximum(hh_, 1.0e-3) + np.sqrt(9.8 * hh_)), np.inf)
+        kc = int(np.argmin(dtc))                              # the cell that would set the time step from its centroid values
+        dtw.append([t, float(domain.timestep), kc, x[kc], y[kc], hh_[kc], float(np.hypot(xm[kc], ym[kc]) / max(hh_[kc], 1.0e-3)), float(dtc[kc])])
         times.append(t); vols.append([float(vc[m].sum()) for m in up]); vtot.append(float(vc.sum())); dts.append(float(domain.timestep))
         k = int(round(t / args.hold))
         if t > 0 and abs(t - k * args.hold) < 1.0e-6:
             lev = level_points()
+            xsec.append(cross_levels())
             reach = (y > REACH[0]) & (y < REACH[1])
             profiles.append(dict(step=k - 1, q=qs[k - 1], rain=rains[k - 1], level=lev, volume_reach=float(vc[reach].sum()),
                                  mom_reach=float((-ym * area)[reach].sum())))
@@ -385,7 +479,9 @@ def main():
     inflow = np.array([[q_in(u) * tup[j] + rain(u) * aup[j] for j in range(len(SECTIONS))] for u in tm])
     qsec = inflow - np.diff(vols, axis=0) / np.diff(times)[:, None]
     np.savez(outdir / "series.npz", times=times, tm=tm, vols=vols, vtot=np.array(vtot), qsec=qsec, dts=np.array(dts), sections=np.array(SECTIONS),
-             py=py, pbed=pbed, levels=np.array([p["level"] for p in profiles]), cell_of_point=pc, cell_area=area[pc],
+             xsec_x=gx[0] - xc, xsec_level=np.array([v[0] for v in xsec]), xsec_wet=np.array([v[1] for v in xsec]), xsec_cell_level=np.array([v[2] for v in xsec]),
+             pool_alpha=(pool.applied.copy() if pool is not None else np.zeros(0)), pool_alpha_mean=(pool.alpha_sum / max(pool.calls, 1) if pool is not None else np.zeros(0)),
+             pool_changes=(pool.changes if pool is not None else 0), fall_cell=(pool.fallc if pool is not None else np.zeros(0, bool)), dt_watch=np.array(dtw), exit_level=(point_fall.exitz if point_fall is not None else np.zeros(0)), exit_low=(point_fall.lowz if point_fall is not None else np.zeros(0)), py=py, pbed=pbed, levels=np.array([p["level"] for p in profiles]), cell_of_point=pc, cell_area=area[pc],
              level_cells=w.copy(), bed_cells=z.copy(), cen=cen, alpha=(tables.alpha.copy() if vt else np.zeros(0)), sf_alpha=(frame.alpha.copy() if frame is not None else np.zeros(0)),
              sf_alpha_mean=(frame.alpha_sum / max(frame.calls, 1) if frame is not None else np.zeros(0)), sf_stream=(frame.stream if frame is not None else np.zeros(0, bool)))
     summary = dict(name=name, args={k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}, mesh=rep, mode=mode, q=qs, rain=rains,

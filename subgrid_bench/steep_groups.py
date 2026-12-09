@@ -39,6 +39,12 @@ def kind(a):
     k = "one_level"
     if s == "subfall":
         k = "stream_fall" if a.get("fall_route_v", False) else "stream_fall_flat_routing"       # before 2026-12-09 10:30 the floor's middle kept its fall
+        if a.get("fall_floor") is not None:
+            k += "_all_floor"
+        if a.get("fall_pool"):
+            k += "_pool_rule"
+        if a.get("fall_exit"):
+            k += f"_exit{a['fall_exit']:g}"
     return k + ("_stream_frame" if a.get("stream_frame") else "") + ("_p1" if a.get("p1") else "")
 
 
@@ -97,6 +103,7 @@ def main():
                 cell_width_over_floor=round(S["mesh"]["thalweg_cell_width_mean"] / a["floor"], 3), mesh_angle_deg=angle, thalweg_on_nodes=int(on_nodes),
                 froude_ref=round(float(froude), 3), rain_share_of_discharge=round(1.0 - S["q"][k] / x["qtot"], 3) if x["qtot"] else float("nan"),
                 depth_over_floor=round(h / a["floor"], 4),
+                wet_width_over_cell_width=round(top / S["mesh"]["thalweg_cell_width_mean"], 3), inflow_wide=int(bool(a.get("inflow_wide", False))),
                 # errors
                 level_err_over_depth=round(float(e.mean()) / h, 4), level_rms_over_depth=round(float(np.sqrt((e ** 2).mean())) / h, 4),
                 vol_depth_err_over_depth=round((x["heq"] - r["heq"]) / r["heq"], 4), volume_over_ref=round(x["volume"] / r["volume"], 4),
