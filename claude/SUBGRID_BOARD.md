@@ -6,7 +6,7 @@ every Stephen's call, the full log) is `claude/SUBGRID_BOARD_ARCHIVE_2026-12-07.
 the public Towradgi case only: no figures from the two licensed real catchments here (their results are local
 only; see the memory notes and the gitignored result folders).
 
-Last updated: 2026-12-09 11:05 AEDT.
+Last updated: 2026-12-09 11:55 AEDT.
 
 ## Now
 
@@ -37,6 +37,15 @@ was made; `mixed_flux.c` is untouched.
   with the thalweg inside the cells (0.000 to -0.010 m, rms 0.004 to 0.02, fronts within 20 s, pools right),
   but over-holds 0.03 m with the thalweg through mesh nodes, does not settle at fall 0.05 on 45 degrees, and
   fails under rain (1 to 3 times the volume).
+- **Towradgi with the stream fall from 0.2 ha (subJ; 24% of the subgrid cells against 9%): no change.** Creek
+  level against the supplied model, Q1 to Q4, read without the fall: subI -0.068 / -0.099 / -0.160 / -0.249,
+  subJ -0.067 / -0.098 / -0.159 / -0.247; with the fall added back -0.060 / -0.078 / -0.140 / -0.218 and
+  -0.052 / -0.063 / -0.131 / -0.202 (the 0.01 to 0.02 m is the reading); with the fall added back only outside
+  pools -0.065 / -0.087 / -0.150 / -0.227 and -0.064 / -0.084 / -0.147 / -0.221. Why: the thalweg cells already
+  had the fall at 5 ha (71 to 96% of those whose stream rises over 0.1 m, all of the rise taken out) and the
+  stream rises little inside a cell there (median 0.00 to 0.12 m), so the bench's error is small on these
+  creeks. Routing finds one thalweg (no level-floor fault). `stream_fall_threshold.txt`, `fp_reading_sub*.txt`,
+  `scores_table_subJ.txt`, `pool_alpha.py` in `results_towradgi/`.
 - **Hand check:** the kernel's flux rebuilt by hand to 4 figures; the kernel reads one row of edge beds for both
   sides, so beds cannot differ by side but levels can. Thalweg through mesh nodes over-holds for every cell.
 
@@ -56,6 +65,7 @@ GPU, 6,804 s. Scores: 48 flood marks (modelled peak minus surveyed), Pioneer Rd 
 | std_sf15_enq | 89,959 | 1,137 | +0.052 / 0.314 / 0.416 | 26 / 40 | 1 | 4.25, 11.25, 10.57 | 0.832 | +0.206 |
 | std_sf20_enq | 82,199 | 831 | -0.001 / 0.277 / 0.342 | 31 / 39 | 0 | 4.17, 11.25, 10.62 | 0.861 | +0.300 |
 | subI (subgrid, run of record) | 18,112 | 1,724 | -0.408 / 0.472 / 0.569 | 17 / 26 | 11 | 4.07, 11.00, 10.58 | 0.581 | -0.141 |
+| subJ (subI with the stream fall from 0.2 ha, 2026-12-09) | 18,112 | 1,714 | -0.406 / 0.473 / 0.569 | 16 / 26 | 11 | 4.07, 11.00, 10.59 | 0.588 | |
 | subF (finer subgrid) | 25,736 | 1,854 | -0.390 / 0.452 / 0.544 | 18 / 31 | 10 | 4.14 | | |
 
 - **subI is the subgrid run to compare** (the supplied model's culvert inverts, `--inverts baseline`). subA's
@@ -86,10 +96,11 @@ None. GPU free.
 
 ## Queue / open items
 
-1. Phase 2, for Stephen: (i) a Towradgi rerun with the stream fall applied below 5 ha (today 9% of the subgrid
-   cells get it); the bench says this is where the 0.14 to 0.22 m should come from; (ii) whether to go on with A
-   at all: form (a) gains little, form (b) is not robust. Open on the bench: why the thalweg through mesh nodes
-   over-holds; the pool reading; no bend, confluence or culvert yet.
+1. Phase 2, for Stephen: what next for Towradgi's upper creeks, now that the stream-fall threshold is ruled
+   out (below). Not explained: 0.15 to 0.25 m low in Q3, Q4 with a thalweg that rises little inside a cell.
+   Candidates not yet tested: storage (subI stores 714 ML at the peak against 845), the culvert pools, cell
+   size on the upper creeks (subF moved it 0.00 to 0.02 m). Whether to go on with A: bench form (a) gains
+   little, form (b) is not robust. Bench: thalweg through mesh nodes over-holds; no bend or confluence yet.
 2. Early delivery in subgrid cells (water on higher ground inside a cell reaches its low point at once): would
    need a storage or travel-time term, a design change; does not alter peak flow; not proposed.
 3. Not checked: whether subA's 0.4 m pools vanish in subI (inferred from the structure flows only).
@@ -151,3 +162,5 @@ None. GPU free.
   Towradgi x3 first order reads +0.263 at the stream points with low_froude 0, +0.175 with low_froude 1,
   +0.106 second order; graded standard meshes double the smallest step (0.150 against 0.073 s) but the lower
   creek rises 0.3 to 0.5 m and the gauge rms goes from 0.50 to 0.82 / 0.94 (x4 costs the same and is nearer).
+- 2026-12-09: Towradgi subJ (stream fall from 0.2 ha): marks -0.406 against -0.408, creek levels unchanged
+  to 0.002 m without the reading; the threshold is not the cause of the upper-creek deficit.
