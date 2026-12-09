@@ -103,6 +103,8 @@ def balance(D, k):
     h = D["level"][k] - D["bed"][k]
     q = np.array([D["xmom"][k], D["ymom"][k]])
     fric = -G * D["friction"][k] ** 2 * np.hypot(*q) * (-q[1]) / h ** (7.0 / 3.0) * A if h > 1e-5 else 0.0
+    if "wedge" in D:                                            # edge_frame.py's weight of the wedge, counted with the pressure and bed term
+        press += -D["wedge"][k, 1] * A
     return es, dict(adv=adv, press=press, fric=fric, h=h, q=q, A=A)
 
 
@@ -128,6 +130,8 @@ def main():
             es, b = balance(D, k)
             out = [e for e in es if e["mass"] > 0]
             qout = sum(e["mass"] for e in out)
+            if qout <= 0.0 or b["h"] <= 1.0e-5:
+                continue
             deep = D["level"][k] - D["table_z"][k].min()
             sp = np.hypot(*b["q"]) / b["h"]
             rows.append([sp / np.sqrt(G * deep), sum(e["mJ"] for e in out) / qout, sum(e["mL"] for e in out) / qout, sum(e["mR"] for e in out) / qout,

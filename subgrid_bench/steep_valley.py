@@ -211,7 +211,7 @@ def fall_samples(domain, bed, args, finder):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("solver", choices=["std", "sub", "subfall", "planar"])
+    ap.add_argument("solver", choices=["std", "sub", "subfall", "planar", "mixed"])
     ap.add_argument("mesh")
     ap.add_argument("--row", type=float, default=10.0)
     ap.add_argument("--dx", type=float, default=None)
@@ -243,12 +243,16 @@ def main():
                          "levels the cell's beds to it; 0 (default) the lowest abeam level in the cell; between: that share of the way")
     ap.add_argument("--tailwater", type=float, default=-2.0, help="stage held at the foot (default -2: a free fall); 3: a pool reaching 150 m up the valley")
     ap.add_argument("--still", type=float, default=None, help="a lake at rest: the foot closed and a still pool at this level at the start (use with --q 0)")
+    ap.add_argument("--design-depth", type=float, default=0.3, help="mixed: the design depth h_d of the switch rule (mixed_rule.py), m")
+    ap.add_argument("--mix-fall", type=float, default=0.5, help="mixed: a cell is standard when the fall of its plane across it is at least this x h_d ...")
+    ap.add_argument("--mix-rough", type=float, default=0.1, help="mixed: ... and its ground leaves that plane by no more than this x h_d")
     ap.add_argument("--plane", choices=["fit", "stream"], default="fit", help="planar: every cell planar on the plane fitted to its bed (fit), or (experiment, 2026-12-09) only the cells that hold the stream, on a plane along the thalweg at the stream's slope, the rest one level a cell (stream)")
     ap.add_argument("--ditch-slope", type=int, default=0)
     ap.add_argument("--var-tilt", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--order", type=int, default=2, choices=[1, 2], help="std: 1 for first order (betas zero)")
     ap.add_argument("--p1", action="store_true", help="sub, subfall: the production operator's experimental sloping level at the edges (enable_p1_level; legacy mode)")
     ap.add_argument("--stream-frame", action="store_true", help="subfall (experiment, 2026-12-09, off): stream-frame cells (stream_frame.py; legacy mode)")
+    ap.add_argument("--frame-weight", action="store_true", help="--stream-frame with --fall-pool (experiment, 2026-12-09): add the weight of the wedge (edge_frame.py)")
     ap.add_argument("--sf-ramp", type=float, nargs=2, default=[0.1, 0.5], help="--stream-frame: alpha 0 below the first value of r, 1 from the second")
     ap.add_argument("--sf-alpha", type=float, default=None, help="--stream-frame: alpha fixed at this in every wet stream cell (a check)")
     ap.add_argument("--sf-relax", type=float, default=0.0, help="--stream-frame: time (s) over which alpha moves")
@@ -284,7 +288,7 @@ def main():
     domain.set_name(name)
     domain.set_store(False)
     domain.set_flow_algorithm("DE0")
-    mode = args.mode or ("legacy" if args.solver == "planar" or args.p1 or args.stream_frame or args.fall_pool else "unified")
+    mode = args.mode or ("legacy" if args.solver in ("planar", "mixed") or args.p1 or args.stream_frame or args.fall_pool else "unified")
     domain.set_compute_mode(mode)
     domain.set_low_froude(1)
     domain.set_tangential_upwind(True)
@@ -353,32 +357,53 @@ def main():
             sp = np.hypot(*plane.T)
             info.update(plane_slope_pct=[float(v) for v in np.percentile(sp, [5, 50, 95])])
         else:
-            if args.solver == "subfall":
+            if args.solver in ("subfall", "mixed"):
                 zsub, nsub, cut, point_fall = fall_samples(domain, bed, args, finder)
                 info.update(fall_floor_cells=int(point_fall.wide.sum()))
                 info.update(fall_cells=int((cut > 0.01).sum()), fall_max=float(cut.max()), fall_median=float(np.median(cut[cut > 0.01])) if (cut > 0.01).any() else 0.0)
                 print(f"==> stream fall: taken out of {info['fall_cells']} cells, median {info['fall_median']:.3f} m, largest {info['fall_max']:.3f} m", flush=True)
             else:
                 zsub, nsub = cell_samples(nodes, tris, bed, manning, args.samples)
+            standard = np.zeros(n, bool)
+            if args.solver == "mixed":
+                # 2026-12-09: standard cells where the ground is a plane and steep for the cell (mixed_rule.py); the stream fall on the stream cells that stay subgrid
+                import mixed_cells
+                import mixed_rule
+                standard, gF, gR, plane_c, plane = mixed_rule.switch(nodes, tris, bed, args.design_depth, args.mix_fall, args.mix_rough)
+                zsub = np.where(standard[:, None], plane_c[:, None], zsub)
+                info.update(standard_cells=int(standard.sum()), standard_share=float(standard.mean()), fall_cells_subgrid=int(((cut > 0.01) & ~standard).sum()))
+                print(f"==> mixed: {int(standard.sum())} of {n} cells standard ({standard.mean():.2f}); design depth {args.design_depth:g} m, fall group >= {args.mix_fall:g}, "
+                      f"plane group <= {args.mix_rough:g}; stream-fall cells left subgrid {info['fall_cells_subgrid']}", flush=True)
             tables = SubgridTables(zsub, area, nsub)
-            ez, ein = edge_subface_beds(domain, tables, args.edge_nsub, bed, ds=0.1, manning=manning)
+            if args.solver == "mixed":
+                ez, ein = mixed_cells.edge_rows(domain, tables, bed, manning, args.edge_nsub, standard, clamp=np.ones(n, bool))
+            else:
+                ez, ein = edge_subface_beds(domain, tables, args.edge_nsub, bed, ds=0.1, manning=manning)
         op = Subgrid_storage_operator(domain, tables, cap_min_fraction=0.0, cfl=0.5, conveyance_friction=True, edge_z=ez,
                                       cap_exponent=0.0, drain_limiter=True, edge_invn=ein, tensor=False, tensor_form="flow")
         op.set_initial_level(tables.zmin if args.still is None else np.maximum(tables.zmin, args.still))
         if args.fall_pool:
-            assert args.solver == "subfall" and mode == "legacy" and not args.p1 and not args.stream_frame
+            assert args.solver == "subfall" and mode == "legacy" and not args.p1
             from pool_fall import Pool_fall
             pool = Pool_fall(domain, op, tables, point_fall.zraw, point_fall.zlow, args.samples, point_fall.over, ramp=tuple(args.fp_ramp), relax=args.fp_relax)
             if args.still is not None:
                 pool.initialise(np.full(n, args.still))
                 op.set_initial_level(np.maximum(tables.zmin, args.still))
-        if args.stream_frame:
+        eframe = None
+        if args.stream_frame and args.fall_pool:
+            # 2026-12-09: with the pool rule, the edge levels take the fall averaged along each edge and the pool rule's alpha (edge_frame.py)
+            from edge_frame import Edge_frame
+            eframe = Edge_frame(domain, point_fall, pool, weight=args.frame_weight, inset=args.fall_pix)
+        elif args.stream_frame:
             assert args.solver == "subfall" and mode == "legacy" and not args.p1
             from stream_frame import Stream_frame
             frame = Stream_frame(domain, op, point_fall, bed, ramp=tuple(args.sf_ramp), fixed_alpha=args.sf_alpha, relax=args.sf_relax, inset=args.fall_pix)
         if args.p1:
             assert args.solver in ("sub", "subfall")
             op.enable_p1_level(beta=1.0, min_sub=0.02)
+        if args.solver == "mixed":
+            assert not (args.fall_pool or args.stream_frame or args.p1)
+            mix = mixed_cells.Mixed_cells(domain, op, standard, plane, beta=1.0)
         if args.solver == "planar":
             mix = mixed_cells.Mixed_cells(domain, op, np.zeros(n, bool), plane, planar=pl, plane_c=plane_c, split=None,
                                           tensor_full=True, widths=ew, friction_form="paths", vtilt=vt)
@@ -395,11 +420,21 @@ def main():
 
     pfall = point_fall(pxy[:, 0], pxy[:, 1], pc) if point_fall is not None else np.zeros(len(py))
 
+    def edge_weights(p, c):
+        """weights of a cell's three edge-midpoint values for the value of its linear surface at p: 1 - 2 x (barycentric coordinate of the opposite vertex)"""
+        V = nodes[tris[c]]
+        T = np.stack([V[:, 0] - V[:, 2], V[:, 1] - V[:, 2]], axis=2)
+        l01 = np.linalg.solve(T, (p - V[:, 2])[:, :, None])[:, :, 0]
+        return 1.0 - 2.0 * np.column_stack([l01, 1.0 - l01.sum(axis=1)])
+    pbw = edge_weights(pxy, pc) if args.solver == "mixed" else None
+
     def level_points():
         """The water level at the thalweg points: the cell's level (with the cell's tilt, for the planar cells)."""
         if args.solver == "planar":
             a = tables.alpha if vt else np.ones(n)
             return w[pc] + a[pc] * np.einsum("kj,kj->k", plane[pc], pxy - cen[pc])
+        if args.solver == "mixed":                                       # a standard cell: its own sloping surface (from its edge levels); a subgrid cell: its level and the stream's fall
+            return np.where(standard[pc], (Qn["stage"].edge_values[pc] * pbw).sum(axis=1), w[pc] + pfall)
         if frame is not None:
             return w[pc] + frame.alpha[pc] * pfall                           # the stream-frame surface
         if pool is not None:
@@ -411,11 +446,14 @@ def main():
     gc = np.asarray(finder(gx.ravel(), gy.ravel()))
     gbed = bed(gx.ravel(), gy.ravel())
     gfall = point_fall(gx.ravel(), gy.ravel(), gc) if point_fall is not None else np.zeros(gx.size)
+    gbw = edge_weights(np.column_stack([gx.ravel(), gy.ravel()]), np.maximum(gc, 0)) if args.solver == "mixed" else None
     xsec = []
 
     def cross_levels():
         """mean over the reach, at each offset across: level less the floor's level there where the point is wet, and the wet share"""
         lev = w[gc] + gfall * (pool.applied[gc] if pool is not None else 1.0)
+        if args.solver == "mixed":
+            lev = np.where(standard[gc], (Qn["stage"].edge_values[gc] * gbw).sum(axis=1), lev)
         wet = ((w - z)[gc] > 1.0e-3) & (lev > gbed + 1.0e-3)
         rel = np.where(wet, lev - s0 * gy.ravel(), np.nan).reshape(gx.shape)
         with np.errstate(all="ignore"):
@@ -459,6 +497,8 @@ def main():
                                  table_invn=np.asarray(getattr(tables, "inv_n", np.zeros(0))))
                     if getattr(domain, "_subgrid_slot_flux", None) is not None:
                         extra.update(slot_flux=domain._subgrid_slot_flux, phi=domain._subgrid_phi, cell_pres=domain._subgrid_cell_pres)
+                    if sub and eframe is not None:
+                        extra.update(wedge=eframe.wedge.copy(), edge_offset=eframe.F)
                 np.savez(outdir / f"state_{k}.npz", nodes=nodes, tris=tris, neighbours=domain.neighbours, neighbour_edges=domain.neighbour_edges, normals=domain.normals,
                          edgelengths=domain.edgelengths, area=area, cen=cen, level=w, bed=z, xmom=xm, ymom=ym, height_edge=Qn["height"].edge_values,
                          stage_edge=Qn["stage"].edge_values, xmom_edge=Qn["xmomentum"].edge_values, ymom_edge=Qn["ymomentum"].edge_values,

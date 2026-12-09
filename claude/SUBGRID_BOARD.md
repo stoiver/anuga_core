@@ -6,7 +6,7 @@ every Stephen's call, the full log) is `claude/SUBGRID_BOARD_ARCHIVE_2026-12-07.
 the public Towradgi case only: no figures from the two licensed real catchments here (their results are local
 only; see the memory notes and the gitignored result folders).
 
-Last updated: 2026-12-09 11:55 AEDT.
+Last updated: 2026-12-10 06:30 AEDT.
 
 ## Now
 
@@ -21,6 +21,57 @@ fall 0.01 to 0.05, 100 m2 cells against a 69,634-cell standard run good to 0.01 
 groups by `steep_groups.py`. Tables and notes: gitignored `results_steep/` (`NOTES_2026-12-09.txt`,
 `compare_A_*.txt`, `groups.csv`). **Waiting for Stephen: see queue item 1.** No kernel, C or production change
 was made; `mixed_flux.c` is untouched.
+
+**Since subJ (2026-12-09 to 12-10; bench code committed to 78966973, later bench edits uncommitted).** Stephen
+chose mixed cells ("a few more standard cells would be fine") over the edge-level chain. Files: gitignored
+`results_towradgi/` and `results_steep/` (`NOTES_2026-12-09.txt`).
+
+- **Storage** (`storage_cmp_subJ.txt`): at the peak subJ stores 784 ML against the supplied model's 910
+  (-126): channel -28, bank -25, floodplain 30 to 150 m -51, beyond -22. By band's own peak Q1 -10%, Q2 -17%,
+  Q3 -26%, Q4 -17%; water passes the Q4 | Q3 cut 27 to 45 ML ahead.
+- **Reach rating** (`reach_rating.py`, level at matched mass-balance flow, minus supplied; `reach_rating_K.txt`):
+  subJ Q4c -0.17 to -0.25, Q4b -0.08 to -0.13, Q3b -0.05 to -0.11 (steep, n 0.15); Q4d +0.10 (steep, n 0.03);
+  Q4a -0.38 to -0.52, Q4e -0.41 to -0.46 (deep, slope 0.002: a different problem). Peak flows agree. std_x0p5
+  within 0.07; std_x3_enq, the coarsest standard run rated, +0.12 to +0.25 at Q4b, +0.02 to +0.04 at Q4c.
+- **Cell trace at Q4b, Q4c** (`reach_cells.txt`): thalweg cells have the fall table (table fall = DEM fall,
+  surface joins up to -0.02 m); the side cells (96 and 127 of the wet cells, 0.4 to 0.6 m deep) have none though
+  the ground falls 0.44 to 0.51 m across them. Hence the wide-floor bench.
+- **Bench wide floor** (`steep_valley.py --floor 45 --s0 0.024 --manning 0.1`, reference depths 0.389 / 0.585 /
+  0.788; `compare_wide_*.txt`). Flowing reach, run minus reference: v1 one level -0.14 to -0.21; v2 stream cells
+  -0.04 to -0.10; v3 every floor cell +0.02 to +0.07 but a pool reads +0.15 to +0.26; v4 = v3 + pool rule: pool
+  exact, flow +0.02 to +0.07; v5 exit datum FAILS (cell levels unchanged, every reading drops by the lift);
+  v6 edge levels (`edge_frame.py`) FAILS (steady +0.011 to +0.024 but pools leak +0.04 to +0.13, a lake unstable
+  on free13, rain slow); v6b with the wedge weight -0.035 to -0.057. All left in place, off by default.
+- **Mechanism** (`steep_edgetrace.py`, kernel fluxes rebuilt by hand exactly; `edge_trace_all.txt`): the mass
+  flux's level-jump term carries 20 to 63% of the outflow free of friction; share = (1 - Fr^2) / (2 Fr) x level
+  drop a cell / depth (0.42 against 0.41, 0.30 against 0.26; saturates at 0.63 against 0.91). Pressure and bed
+  give 0.48 to 0.85 of the weight. Friction is right. A datum only moves the reading and the stored volume.
+- **Mixed cells on the bench** (`steep_valley.py mixed`, `mixed_rule.py`: standard where the plane's fall over
+  the design depth 0.3 m is at least 0.5 and the ground lies within 0.1 of it): steady -0.039 to -0.068 (the
+  stream fall -0.045 to -0.103), pool and lake exact, narrow floor unchanged (free10 +0.02 to +0.03). Refining
+  the subgrid mesh 2x and 4x does not help. ANUGA's standard second-order solver on the same coarse mesh:
+  -0.004 to +0.053.
+- **subK: subJ with the upper creek refined and run on standard cells** (`NOTES_subK_2026-12-09.txt`; zone 5.45
+  to 6.33 km buffered 60 m, 11.8 ha, 20 m2 cap; ground within 0.03 / 0.05 / 0.10 m of the cell's plane in 49 /
+  70 / 91% of zone cells, the 1 m DEM's roughness sets a 0.05 m floor). 28,061 cells (+9,949), 71.5% standard;
+  evolve 4,301 s against 1,607 (2.7x). Q4c fixed (-0.06 to 0.00; std_x0p5 -0.06 to -0.02); Q4b overshoots
+  (+0.09 to +0.14); Q4a, Q4e, Q3 unchanged; channel band Q4 -0.202 to -0.095; marks and bridges unchanged.
+- **Dry marks** (`dry_marks.txt`): 37 wet / 11 dry in subJ and subK (10 shared); supplied and std_x0p5 47 / 1.
+  The 11 carry -0.184 of the -0.406 mean. Classes: level deficit 0.34 to 0.52 m, 5 (1219, 2234, 1835, 1839,
+  1826); marginal sheet flow 1 (2221); supplied wet only by its flat cell bed 2 (2263, 2250); one level in a
+  steep cell 3 (2253, 2252, 1859). None on the main creek at Q4a / Q4e.
+- **Branch 5** (`trace_branch5.txt`): the 0.4 to 0.6 m gap at marks 1839, 1826 opens over 50 m at 4.98 to 4.93
+  km, where Manning steps 0.03 to 0.15 at slope 0.027 (supplied 0.85 m deep = normal depth; subJ 0.4 to 0.5);
+  the pool above is its backwater. Inflows match (Collins 37.1 / 37.5 / 37.3 m3/s, 286 to 289 ML). Culverts are
+  not the cause: Collins St and N Distributor inverts are perched 2.5 and 3.5 m over the channel (the supplied
+  model's enquiry-cell beds), 31 to 36 of 37 m3/s goes over the road in every model, and culvert flow (7.8 /
+  8.4 / 2.0 and 1.7 / 0.0 / 6.1 m3/s supplied / x0p5 / subJ) follows 0.1 to 0.2 m of pool level.
+- **Under-read map** (`underread_map.txt`, `.png`; 307 bins of 50 m, 16.7 km): closure from 9 bench points,
+  deficit / depth = 0.39 G^1.33, G = (1 - Fr^2) / (2 Fr) x surface slope x cell length / depth (bench scatter
+  28%, a factor 2 between mesh orientations). On Towradgi it gives the steep means (rough 0.22 predicted, 0.17
+  measured; smooth 0.075, 0.070) but not the place: correlation +0.2 to +0.3 by bin or 200 m window, rms error
+  0.14 to 0.20 m. Fails on flat deep reaches (0.03 against 0.10), on pools, and at Q4a / Q4e (0.02 against
+  0.4 to 0.5). Refining all 42 predicted reaches (4.1 km) would add up to 81,500 cells.
 
 - **One level a cell reads low by 0.46 to 0.48 of the fall across the cell** (-0.04 to -0.19 m here, the size
   of Towradgi's upper creeks); volume and front time fall with the same group, fall across the cell over depth.
@@ -66,6 +117,7 @@ GPU, 6,804 s. Scores: 48 flood marks (modelled peak minus surveyed), Pioneer Rd 
 | std_sf20_enq | 82,199 | 831 | -0.001 / 0.277 / 0.342 | 31 / 39 | 0 | 4.17, 11.25, 10.62 | 0.861 | +0.300 |
 | subI (subgrid, run of record) | 18,112 | 1,724 | -0.408 / 0.472 / 0.569 | 17 / 26 | 11 | 4.07, 11.00, 10.58 | 0.581 | -0.141 |
 | subJ (subI with the stream fall from 0.2 ha, 2026-12-09) | 18,112 | 1,714 | -0.406 / 0.473 / 0.569 | 16 / 26 | 11 | 4.07, 11.00, 10.59 | 0.588 | |
+| subK (subJ, upper creek 5.45 to 6.33 km on 20 m2 standard cells, 2026-12-09) | 28,061 | 4,409 | -0.405 / 0.464 / 0.568 | 18 / 27 | 11 | 4.09, 11.00, 10.58 | 0.602 | |
 | subF (finer subgrid) | 25,736 | 1,854 | -0.390 / 0.452 / 0.544 | 18 / 31 | 10 | 4.14 | | |
 
 - **subI is the subgrid run to compare** (the supplied model's culvert inverts, `--inverts baseline`). subA's
@@ -96,11 +148,17 @@ None. GPU free.
 
 ## Queue / open items
 
-1. Phase 2, for Stephen: what next for Towradgi's upper creeks, now that the stream-fall threshold is ruled
-   out (below). Not explained: 0.15 to 0.25 m low in Q3, Q4 with a thalweg that rises little inside a cell.
-   Candidates not yet tested: storage (subI stores 714 ML at the peak against 845), the culvert pools, cell
-   size on the upper creeks (subF moved it 0.00 to 0.02 m). Whether to go on with A: bench form (a) gains
-   little, form (b) is not robust. Bench: thalweg through mesh nodes over-holds; no bend or confluence yet.
+1. Open after 2026-12-10: (a) the main creek at 4.9 to 5.4 km (Q4a, Q4e), traced (`trace_main.txt`): a
+   channel 4 m deep and about 10 m wide at mid-depth above a constriction at 4.87 km. The standard runs are not
+   converged there: against supplied, x3 +0.3 to +0.6, x2 +0.1 to +0.4, x0.5 -0.15 to -0.28 (of which about
+   0.15 is x0.5's lower Meadow St pool: its enquiry bed is 16.66 against 17.36); a line in cell edge puts zero
+   cell size 0.4 to 0.9 m under supplied. subJ is -0.34 to -0.67, on the converging side. Inflows match (58 to
+   60 m3/s). Needed: a clean fine reference there (x0.5 with matched enquiry points, or local refinement).
+   (b) Q4b overshoot on 12 m2 first-order standard cells (cell size or order: untested). (c) Whether
+   refine-and-standard carries to the other steep rough reaches at a cost Stephen accepts (2.7x for one zone).
+   (d) The closure: class means only; flat deep reaches and pools need another term. (e) The pool below
+   Collins St, 0.2 to 0.36 m low at the peak: control not traced. (f) Edge-level kernel change: stepped back
+   from, not dropped. Any production or kernel move needs Stephen's yes.
 2. Early delivery in subgrid cells (water on higher ground inside a cell reaches its low point at once): would
    need a storage or travel-time term, a design change; does not alter peak flow; not proposed.
 3. Not checked: whether subA's 0.4 m pools vanish in subI (inferred from the structure flows only).
@@ -164,3 +222,11 @@ None. GPU free.
   creek rises 0.3 to 0.5 m and the gauge rms goes from 0.50 to 0.82 / 0.94 (x4 costs the same and is nearer).
 - 2026-12-09: Towradgi subJ (stream fall from 0.2 ha): marks -0.406 against -0.408, creek levels unchanged
   to 0.002 m without the reading; the threshold is not the cause of the upper-creek deficit.
+- 2026-12-09: wide-floor bench: exit datum and edge-level variants fail; edge trace finds the level-jump share;
+  mixed cells -0.04 to -0.07 with pools exact; baseline commit 78966973. subK: Q4c fixed, Q4b +0.09 to +0.14,
+  2.7x evolve time, marks -0.405.
+- 2026-12-10: dry marks classed (5 level deficit, 3 one-level reading, 2 supplied bed, 1 marginal); Branch 5
+  gap is a rough steep reach (n 0.15), culverts perched and not the cause; under-read map: closure 0.39 G^1.33
+  holds for steep means only (correlation +0.2 to +0.3), fails on flat deep reaches and Q4a / Q4e.
+- 2026-12-10: main creek 4.9 to 5.4 km: the supplied model reads high by resolution (x3 to x0.5 fall 0.5 to 0.9 m
+  monotonically); subJ lies between x0.5 and the zero-size estimate. Not a subgrid under-read as far as shown.

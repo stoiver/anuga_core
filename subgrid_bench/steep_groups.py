@@ -45,7 +45,7 @@ def kind(a):
             k += "_pool_rule"
         if a.get("fall_exit"):
             k += f"_exit{a['fall_exit']:g}"
-    return k + ("_stream_frame" if a.get("stream_frame") else "") + ("_p1" if a.get("p1") else "")
+    return k + ("_stream_frame" if a.get("stream_frame") else "") + ("_weight" if a.get("frame_weight") else "") + ("_p1" if a.get("p1") else "")
 
 
 def main():
