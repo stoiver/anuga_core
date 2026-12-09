@@ -6,7 +6,7 @@ every Stephen's call, the full log) is `claude/SUBGRID_BOARD_ARCHIVE_2026-12-07.
 the public Towradgi case only: no figures from the two licensed real catchments here (their results are local
 only; see the memory notes and the gitignored result folders).
 
-Last updated: 2026-12-08 04:40 AEDT.
+Last updated: 2026-12-09 11:05 AEDT.
 
 ## Now
 
@@ -14,6 +14,31 @@ Last updated: 2026-12-08 04:40 AEDT.
 floodplains, where the gain is shown. Steep ground is future work, with Towradgi (public, observed 1998 flood)
 as the test bed for the steep-creek conveyance problem. Phase 2 (any fix) needs Stephen's go. No kernel change
 is supported by the evidence so far for the lower creek.
+
+**Phase 2 (Stephen's go 2026-12-09; "Try A" the same day): a stream between two steep slopes inside one
+subgrid cell.** Bench only: `subgrid_bench/steep_valley.py` (trapezoid valley 600 x 120 m, floor 4 m, sides 0.2,
+fall 0.01 to 0.05, 100 m2 cells against a 69,634-cell standard run good to 0.01 m), scored by `steep_compare.py`,
+groups by `steep_groups.py`. Tables and notes: gitignored `results_steep/` (`NOTES_2026-12-09.txt`,
+`compare_A_*.txt`, `groups.csv`). **Waiting for Stephen: see queue item 1.** No kernel, C or production change
+was made; `mixed_flux.c` is untouched.
+
+- **One level a cell reads low by 0.46 to 0.48 of the fall across the cell** (-0.04 to -0.19 m here, the size
+  of Towradgi's upper creeks); volume and front time fall with the same group, fall across the cell over depth.
+- **The stream fall, once the stream is found, already removes it:** thalweg level within 0.02 m on rows, 45
+  degrees and a free mesh at falls 0.01 and 0.02 (0.04 at 0.05), no trend with fall over depth. Left: volume
+  0.67 to 0.98 and the first front up to 30% early at fall 0.05; a reading 0.06 to 0.08 m high in a pool (the
+  fall is added back there); hillside rain response early (untouched). **Correction:** the -0.02 to -0.035 m
+  remainder reported earlier on 2026-12-09 was a fault of the test (on the level floor the routing found no
+  stream in the middle, so the fall was only partly applied).
+- **Candidate A, two bench forms, both off by default.** (a) `--stream-frame` (`stream_frame.py`: a level
+  offset at each edge, blend by the neighbours' levels): 0.003 to 0.01 m nearer and the first front 20 to 50 s
+  nearer than the stream fall alone; lake at rest exact; its blend leaks at 45 degrees (+0.02 m in a pool).
+  (b) `planar --plane stream` (the variable-tilt cell with its plane along the thalweg): best on steady inflow
+  with the thalweg inside the cells (0.000 to -0.010 m, rms 0.004 to 0.02, fronts within 20 s, pools right),
+  but over-holds 0.03 m with the thalweg through mesh nodes, does not settle at fall 0.05 on 45 degrees, and
+  fails under rain (1 to 3 times the volume).
+- **Hand check:** the kernel's flux rebuilt by hand to 4 figures; the kernel reads one row of edge beds for both
+  sides, so beds cannot differ by side but levels can. Thalweg through mesh nodes over-holds for every cell.
 
 **Towradgi, as it stands** (all in gitignored `subgrid_bench/results_towradgi/`; the upstream case-study folder
 `~/anuga_core/validation_tests/case_studies/towradgi/` is read only). Supplied model: 256,688 cells, DE_ader2,
@@ -24,12 +49,8 @@ GPU, 6,804 s. Scores: 48 flood marks (modelled peak minus surveyed), Pioneer Rd 
 |---|---|---|---|---|---|---|---|---|
 | supplied | 256,688 | 6,804 | -0.160 / 0.309 / 0.366 | 28 / 39 | 1 | 4.09, 11.25, 10.67 | 0.745 | 0 |
 | std_x0p5 | 505,112 | 15,785 | -0.170 / 0.319 / 0.389 | 28 / 34 | 1 | 4.16, 11.25, 10.61 | 0.726 | -0.031 |
-| std_x2 | 132,203 | 2,538 | -0.159 / 0.290 / 0.373 | 26 / 38 | 1 | 4.17, 11.25, 10.64 | 0.776 | +0.048 |
-| std_x3 | 90,386 | 1,596 | -0.105 / 0.278 / 0.327 | 27 / 41 | 1 | 4.09, 11.25, 10.70 | 0.791 | +0.106 |
+| std_x3 (others without matched enquiry points: `scores_table.txt`) | 90,386 | 1,596 | -0.105 / 0.278 / 0.327 | 27 / 41 | 1 | 4.09, 11.25, 10.70 | 0.791 | +0.106 |
 | std_x3_enq (enquiry points matched) | 90,386 | 1,538 | -0.111 / 0.276 / 0.324 | 27 / 42 | 1 | 4.07, 11.25, 10.69 | 0.792 | +0.093 |
-| std_x4 | 69,308 | 1,101 | -0.087 / 0.265 / 0.338 | 29 / 41 | 0 | 4.08, 11.25, 10.66 | 0.823 | +0.149 |
-| std_sf15 (graded) | 89,959 | 1,135 | +0.042 / 0.306 / 0.410 | 28 / 40 | 1 | 4.23, 11.25, 10.57 | 0.834 | +0.208 |
-| std_sf20 (graded) | 82,199 | 963 | -0.004 / 0.273 / 0.337 | 31 / 39 | 0 | 4.22, 11.25, 10.57 | 0.862 | +0.299 |
 | std_x2_enq | 132,203 | 2,509 | -0.177 / 0.306 / 0.389 | 25 / 37 | 1 | 4.14, 11.25, 10.68 | 0.776 | +0.038 |
 | std_x4_enq | 69,308 | 1,091 | -0.085 / 0.265 / 0.338 | 28 / 41 | 0 | 4.09, 11.25, 10.67 | 0.822 | +0.143 |
 | std_sf15_enq | 89,959 | 1,137 | +0.052 / 0.314 / 0.416 | 26 / 40 | 1 | 4.25, 11.25, 10.57 | 0.832 | +0.206 |
@@ -51,11 +72,6 @@ GPU, 6,804 s. Scores: 48 flood marks (modelled peak minus surveyed), Pioneer Rd 
 - **Discharge** (structure logs, `section_q.txt`): at the four main-stem bridges subI's peak flow is within 6% of
   the supplied model's, 4 to 7 min earlier; volume passed +8 to 20% by 6 h, equal by 24 h. Earlier delivery, same
   peak. Discharge from sww centroid momentum on a line is good on the supplied mesh (3%), poor on subgrid cells.
-- **First order and low_froude:** x3 first order reads +0.263 at the stream points with low_froude 0, +0.175
-  with low_froude 1 (as the subgrid runs), +0.106 second order.
-- **Graded standard meshes** (`sf_mesh.py`): the step in x3 / x4 is set by ordinary creek-bank cells in the deep
-  main stem, not slivers. Grading doubles the smallest step at equal cells (0.150 against 0.073 s) but the lower
-  creek rises 0.3 to 0.5 m and the gauge rms goes from 0.50 to 0.82 / 0.94; x4 costs the same and is nearer.
 - **Standard runs and the culverts** (`culvert_enquiry.txt`, `culvert_setup_cmp.txt`): the supplied model gives no inverts and its enquiry points land on banks (12 of 22 perched over 1 m; Meadow St, Towradgi, 3.2 m). Each mesh lands them on different ground: on x3 the Meadow St point sat at 18.72 m and the culvert passed 187 of 749 ML. With enquiry points matched to the supplied model's ground (`go_stdenq.sh`, `std_x3_enq`) it passes 744 ML and the scores barely move (table): the artefact was local, and coarsening the standard mesh by 3 still costs almost nothing in the scores here. 2026-12-08: x2, x4, sf15 and sf20 rerun the same way (`*_enq` rows, same meshes byte for byte): marks move by 0.02 m or less, stream points by 0.01, every structure of 20 ML or more within half to twice the supplied volume except Angel St in sf20 (0.32); the graded-mesh conclusion stands (lower creek +0.33 / +0.46 m beside the marks, gauge rms 0.82 / 0.88 against 0.51).
 
 **Bench prototype (`subgrid_bench/mixed_cells.py`, `mixed_flux.c`), parked since 2026-12-06 behind Towradgi.**
@@ -70,8 +86,10 @@ None. GPU free.
 
 ## Queue / open items
 
-1. Towradgi upper creeks (Q3, Q4: 0.14 to 0.22 m low): the steep-creek conveyance problem. Any fix is phase 2
-   and waits for Stephen's go. Candidates on record: second-order flux in subgrid cells; the tilt cell.
+1. Phase 2, for Stephen: (i) a Towradgi rerun with the stream fall applied below 5 ha (today 9% of the subgrid
+   cells get it); the bench says this is where the 0.14 to 0.22 m should come from; (ii) whether to go on with A
+   at all: form (a) gains little, form (b) is not robust. Open on the bench: why the thalweg through mesh nodes
+   over-holds; the pool reading; no bend, confluence or culvert yet.
 2. Early delivery in subgrid cells (water on higher ground inside a cell reaches its low point at once): would
    need a storage or travel-time term, a design change; does not alter peak flow; not proposed.
 3. Not checked: whether subA's 0.4 m pools vanish in subI (inferred from the structure flows only).
@@ -126,3 +144,10 @@ None. GPU free.
 - 2026-12-07: x0.5 confirms the supplied model's convergence; low_froude check; graded meshes lift the step but
   not for free; mark reading, floodplain and cross-section diagnostics (not reading, not exchange, same peak
   flow); board pruned (archive beside it).
+- 2026-12-09: phase 2 go and "Try A"; steep-valley bench: one level low by 0.47 of the fall across a cell;
+  stream fall within 0.02 m once routed on a real thalweg (first report's remainder was a test fault);
+  stream-frame edge offsets gain 0.003 to 0.01 m; stream-plane planar cell best on steady flow, fails in rain.
+  Earlier rows (planar fit, `--p1`, `--ditch-slope 5`: no use here) in `results_steep/compare_steps*.txt`. Moved here from Now:
+  Towradgi x3 first order reads +0.263 at the stream points with low_froude 0, +0.175 with low_froude 1,
+  +0.106 second order; graded standard meshes double the smallest step (0.150 against 0.073 s) but the lower
+  creek rises 0.3 to 0.5 m and the gauge rms goes from 0.50 to 0.82 / 0.94 (x4 costs the same and is nearer).
