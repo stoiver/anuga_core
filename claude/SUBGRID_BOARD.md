@@ -265,6 +265,6 @@ None. The GPU is idle.
 
 - Subgrid storage update and edge flux reworked on the GPU; rain operators batched into one kernel per run.
 - subJ 24 h (RTX 5070 laptop): bitwise identical to subJ_rep (marks, gauge series, pond volumes); evolve 1,609 -> 1,518 s (kernels) -> 1,170 s (with rain batching); 3.06 -> 2.23 ms a step.
-- std_x4 (1,094 s) also has the 49 rain polygons, so it gains from the batching too; not rerun yet.
+- std_x4 rerun with the batching (std_x4_enq2, 2026-12-12): evolve 1,086 -> 818 s, output bitwise identical to std_x4_enq (stage and momentum, all 109 frames). On Towradgi coarse standard is now ~30% cheaper than subJ (1,170 s) and more accurate: use std_x4 for the blockage fitting; the subgrid speed case rests on lowland models (Lismore).
 - Tests: CPU fast suite 3,851 pass; test_mode2 and test_tensor_full exit 0 on both builds (GPU test_mode2's legacy-vs-unified roundoff moved at 1e-14 m, cause not traced); new test_gpu_rate_batch passes on both builds.
 - Test_GPU_RK3 dam-break (mode 1 vs mode 2, 1.2e-6 m) failed on the GPU build, the same at d7b78280: not from this work. Traced to the dry-bed front amplifying GPU roundoff (exact on the CPU build; 1e-15 m perturbation grows to 1e-7 m on CPU too); tolerance 1e-5 m on GPU builds plus volume checks, commit 9f79b7a9.
