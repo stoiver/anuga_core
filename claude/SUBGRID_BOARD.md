@@ -6,7 +6,7 @@ report is `claude/SUBGRID_STATUS.md`. Earlier boards, with every table and the f
 map, the Towradgi run table) and `claude/SUBGRID_BOARD_ARCHIVE_2026-12-07.md`. Synthetic bench tests and the
 public Towradgi case only: no figures from the two licensed real catchments here.
 
-Last updated: 2026-12-11 19:45 AEDT.
+Last updated: 2026-12-12 05:00 AEDT.
 
 ## Now
 
@@ -101,6 +101,83 @@ seen in the structure logs; `scores_table_fitconfirm.txt`):
 - Gauge on every yieldstep (180 s): peak 4.35 at 11.15 h against the recorded 4.32 at 11.25 h; still early on
   the rise (3.3 m at 10.53 h against 10.76 h, 15 min frames), and the gauge rms worsens 0.31 to 0.46.
 - Pioneer marks 6 and 7 stay 0.54 and 0.61 m low at 50%: not a blockage of this bridge.
+- **Pioneer at 75% with subJ** (`blk_pioneer_75`, 2026-12-11 evening; same arguments as `blk_pioneer_50`):
+  gauge peak 4.07 / 4.16 / 4.24 / 4.36 at 0 / 25 / 50 / 75% (recorded 4.32); 3.3 m at 10.59 / 10.56 / 10.51 /
+  10.34 h (recorded 10.76); gauge rms 0.31 / 0.31 / 0.33 / 0.58. Surrogate for the standard model at 75%:
+  peak 4.38 (4.45 with the x 1.25), Pioneer marks 0, 5, 6, 7 at +0.11 -0.03 -0.50 -0.54 (rms 0.372 against
+  0.436 at 50%), misfit of 7 marks and gauge peak 0.27 against 0.31. The marks still pull the fit up, but the
+  gauge overshoots and the rise is 0.4 h early: **the gauge bounds Pioneer near 50% for the standard model;
+  marks 6 and 7 need something other than this bridge.**
+
+**Three checks, 2026-12-12** (`go_extra.sh`; an Opus review of subgrid against the full model is in the
+gitignored `results_towradgi/REVIEW_subgrid_vs_full_2026-12-11.md`, not yet checked line by line):
+
+| run | cells | evolve s | marks minus supplied, mean / rms | marks against surveyed, mean / rms | gauge peak | area over 0.3 m, km2 |
+|---|---|---|---|---|---|---|
+| supplied | 256,688 | 6,794 | 0 | -0.160 / 0.366 | 4.09 | 0.745 |
+| std_x4_enq | 69,308 | 1,086 | +0.075 / 0.195 | -0.085 / 0.338 | 4.09 | 0.822 |
+| std_x4_pioneer50 | 69,308 | 1,094 | +0.087 / 0.203 | -0.074 / 0.328 | 4.29 | 0.824 |
+| subJ | 18,112 | 1,607 | -0.245 / 0.415 | -0.406 / 0.569 | 4.07 | 0.588 |
+| subJ_rep (current script) | 18,112 | 1,609 | identical to subJ | | 4.07 | 0.588 |
+| subJ_bn10 (`--building-n-cap 10`) | 18,112 | 1,608 | -0.244 / 0.414 | -0.404 / 0.568 | 4.07 | 0.588 |
+
+- **subJ repeats exactly** (marks and the 60 s gauge series to 4 decimals): the 17:11 edit to `tow_subgrid.py`
+  changed nothing, and the 75% run sits with the others.
+- **The building friction cap is not the floodplain deficit**: n = 10 against 1 moves no mark by more than
+  0.011 m, the area not at all, and the peak water held 721.8 against 722.0 ML (1/n is averaged, so a
+  building carries nothing either way). What is
+  left of that candidate is the side-by-side averaging itself: a design question.
+- **The 69k-cell standard mesh gives the blockage response as well as subJ, in two thirds of the time.**
+  Pioneer 50%, mark changes against the supplied mesh's: x4 correlation 0.982, rms difference 0.017 m, gauge
+  +0.20 against +0.22; subJ 0.975, 0.015, +0.17. Fitted through the surrogate (supplied plus the
+  change) the two are equal, since the bias cancels; x4 is quicker. It is not clean at the fit marks (mark 13
+  +0.28 against -0.12 on the supplied mesh) and floods 10% more area. **For fitting blockage today: equal
+  response, std_x4 quicker** (Stephen's test, 2026-12-12: subgrid for fitting only if faster than coarse
+  standard).
+- Two questions kept apart from here (Stephen, 2026-12-12): subgrid against standard ANUGA, model to model;
+  and changing the model to fit the observations.
+
+**Scoring read the same way, and subJ's cost** (2026-12-12, existing output; `rescore_consistent.py`):
+- Dry marks read at the mark's 1 m ground (the standard runs have 0 or 1 dry, so they barely move): subJ
+  -0.406 becomes -0.313 mean, 0.569 becomes 0.458 rms, 20 within 0.3 (was 16). Reading every mark as
+  max(level, ground) gives the same. subJ minus supplied -0.245 / 0.415 becomes -0.151 / 0.247 m (mean / rms;
+  against std_zone1_enq -0.137 / 0.253). This reading is the kindest possible to a dry mark: **subJ is at
+  least 0.15 m low against the supplied model, with 11 marks dry against 1.**
+- Extent is not settled. Read as each cell's level over the 1 m bed, the standard runs' area grows steadily
+  with cell size (x0.5 1.225, supplied 1.411, x2 1.630, x3 1.745, x4 1.850 km2), so that reading counts thin
+  water on sloping cells; the cell-depth reading has the opposite bias. subJ mixes the two (plain cells by
+  depth, subgrid cells by level with a connectivity test). No extent ratio, the review's -21% included, holds
+  until one rule is chosen and checked against the marks.
+- **Time step:** subJ 525,876 steps (mean 0.185 s, 0.147 s at the peak), std_x4 566,223 (0.172 s): about the
+  same. The subgrid limit uses the deepest wet subface (`_limit_timestep`, CFL 0.5) and the kernel's
+  `domain.radii` (cell 354: 2.36 m, against an inradius of 3.2 m; the first estimate used the inradius and
+  wrongly found the off-peak limiter unexplained). With `radii` the still-water estimate matches the run:
+  0.184 s at 5 h (recorded 0.179), 0.163 s at 11 h. Step with the worst 1 / 3 / 6 cells not limiting:
+  off the peak 0.26 / 0.33 / 0.35 s; at 11 h 0.178 / 0.198 / 0.211 s (Railway cells 2200, 2191 next).
+- **Cost a step:** subJ 3.06 ms for 18,112 cells; std_x4 1.93 ms for 69,308.
+- **Diagnostic runs, 2026-12-12** (`go_dtdiag.sh`, subJ -3 to 6 h; `--dt-diag` in `tow_subgrid.py` records the
+  limiting cells each yieldstep, on the CPU build since the GPU never returns `max_speed`; `dtdiag_cpu/dt_diag.npz`):
+  - **The subgrid cap (CFL 0.5) sets every step**: median 0.18 s from 3 to 6 h, where the flux CFL (1.0) would
+    allow 0.32 s. CFL 0.5 is there for the conveyance split (partly wet channel cells oscillate at 0.75).
+  - **One cell sets 88% of the steps**: cell 354, subgrid, 11 m from the Towradgi Meadow St culvert's exchange
+    line, inradius 2.36 m; its speed is the deepest subface's (7 m/s) at a volume depth of 1.1 m. Five other
+    subgrid cells set the rest. The off-peak limiter is this cell, not velocity elsewhere.
+  - **GPU 3.06 ms a step, CPU (8 threads) 5.79 ms**: the GPU is 1.9 times faster (480 against 909 s).
+  - **nsys** (`dtdiag_nsys.nsys-rep`, -3 to 0 h, 39,779 steps): `core_compute_fluxes_subgrid` 1.38 ms a step
+    (60% of GPU time), `core_subgrid_storage_update` 0.66 ms (29%; one thread a cell, two serial loops over
+    the 64 sub-triangles with a `pow` each, over plain cells too), the rest about 0.3 ms (rate operators: 49
+    launches a step at 2 us). Kernel time, not launch overhead, is the cost.
+  - **Route 1 (cells 354, 357, 2842 made ordinary) rejected before running** (`--force-plain`, `prep_fp3`):
+    the three are the creek's path into the Towradgi Meadow St culvert (lowest ground 14.23 to 14.27 m, culvert
+    bed 14.45 m). An ordinary cell takes its mean bed, which raises their shared edges from 14.2-14.4 to
+    17.8-18.4 m: a 3.5 to 4 m dam at the inlet. 357 is also an exchange cell. Flooring their sub-beds at the
+    invert removes 0.2 m: no gain. Even if 354 alone could go, the step rises about 1.4 times off the peak
+    and 1.1 times at it: about 400,000 steps, about 1,200 s on the GPU, still behind std_x4.
+  - **Route 2 gated**: 354 is partly wet off the peak (wet fraction 0.39 to 0.50), the case CFL 0.5 exists
+    for; 357, 3251, 2843 are 0.94 to 1.00. Its ceiling is the flux limit, about 0.32 s.
+  - Routes as first listed (each needs Stephen's go): remove or merge cell 354 and its few
+    neighbours (mesh); apply the 0.5 cap only where the split oscillates (design); restructure the storage
+    update (kernel: skip plain cells, a thread per sub-triangle) and look at the subface flux kernel.
 
 **Structure table** (`compare_structures.py`): upstream and downstream were labelled the wrong way round at the
 Railway, Pioneer Rd and N Distributor bridges (the supplied model mounds at the outlet end on 5 m2 cells);
@@ -183,3 +260,11 @@ None. The GPU is idle.
   standard model at Princes Hwy and Pioneer Rd (gauge response 80%); structure table labels fixed; second
   prune (archive 2026-12-11); blockage fit 3 x 3 and `std_x1_fit_p17_q50`: surrogate holds to 0.05 m, the
   standard model wants Princes 0%, Pioneer 50% or more.
+
+### Kernel work 2026-12-12 (commits 287c8222, 673d7f93)
+
+- Subgrid storage update and edge flux reworked on the GPU; rain operators batched into one kernel per run.
+- subJ 24 h (RTX 5070 laptop): bitwise identical to subJ_rep (marks, gauge series, pond volumes); evolve 1,609 -> 1,518 s (kernels) -> 1,170 s (with rain batching); 3.06 -> 2.23 ms a step.
+- std_x4 (1,094 s) also has the 49 rain polygons, so it gains from the batching too; not rerun yet.
+- Tests: CPU fast suite 3,851 pass; test_mode2 and test_tensor_full exit 0 on both builds (GPU test_mode2's legacy-vs-unified roundoff moved at 1e-14 m, cause not traced); new test_gpu_rate_batch passes on both builds.
+- Test_GPU_RK3 dam-break (mode 1 vs mode 2, 1.2e-6 m) failed on the GPU build, the same at d7b78280: not from this work. Traced to the dry-bed front amplifying GPU roundoff (exact on the CPU build; 1e-15 m perturbation grows to 1e-7 m on CPU too); tolerance 1e-5 m on GPU builds plus volume checks, commit 9f79b7a9.
