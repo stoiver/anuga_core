@@ -584,6 +584,9 @@ struct gpu_subgrid {
     double *slot_flux;         // (3n, 3) scratch, or NULL without the draining limiter
     double *cell_pres;         // (n, 2) scratch
     double *phi;               // (n) scratch
+    double *edge_scratch;      // (3n, 5) scratch: the subgrid edge flux's per-slot pass
+    double *sub_scratch;       // scratch: its per-subface pass (6 x 3n nsub) and slot sides (16 x 3n)
+    unsigned char *uniform;    // (n) 1 where a table row has one bed and one 1/n
     double cfl, cap_exponent, cap_min_depth, cap_min_fraction;
     double fr_cap;                // speed cap: |q|/h <= fr_cap sqrt(g (eta - lowest bed)); <= 0 off
     double cap;                // step cap from the last storage update

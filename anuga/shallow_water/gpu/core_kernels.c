@@ -4864,12 +4864,202 @@ void core_kinematic_viscosity_explicit(struct domain *D, double nu, double dt,
 // side's weights (a reflective wall then passes no mass).
 // ============================================================================
 #define SUBGRID_H_DRY 1.0e-6
+// The subgrid edge flux, one cell-edge slot (k, i) at a time, in three pieces
+// that both paths of core_compute_fluxes_subgrid share, so they compute the same
+// numbers: the slot's set-up (its two sides), one subface's terms, and the sum
+// over the subfaces in order.
+struct subgrid_side {
+    double ql[3], qr[3], hle, hre, aL, aR, n1, n2, dl;
+    int splitL, splitR, is_boundary;
+    anuga_int kn;
+};
+
+#define SUBGRID_SLOT_PARAMS int split, \
+        double g, double epsilon, anuga_int low_froude, anuga_int nsub, \
+        const double * restrict stage_ev, const double * restrict xmom_ev, \
+        const double * restrict ymom_ev, const double * restrict height_ev, \
+        const double * restrict bed_ev, const double * restrict stage_bv, \
+        const double * restrict xmom_bv, const double * restrict ymom_bv, \
+        const anuga_int * restrict neighbours, const anuga_int * restrict neighbour_edges, \
+        const anuga_geom_t * restrict normals, const anuga_geom_t * restrict edgelengths, \
+        const double * restrict sub_z, const double * restrict sub_invn, \
+        const double * restrict cell_neff
+
+#pragma omp declare target
+static inline void core_subgrid_side(anuga_int k, int i, SUBGRID_SLOT_PARAMS, struct subgrid_side *sd) {
+    (void) g; (void) epsilon; (void) low_froude; (void) sub_z; (void) sub_invn;
+    anuga_int ki = 3 * k + i;
+    sd->ql[0] = stage_ev[ki];
+    sd->ql[1] = xmom_ev[ki];
+    sd->ql[2] = ymom_ev[ki];
+    double hle = height_ev[ki];
+    if (hle < SUBGRID_H_DRY) { sd->ql[1] = 0.0; sd->ql[2] = 0.0; }
+    sd->n1 = normals[2 * ki];
+    sd->n2 = normals[2 * ki + 1];
+    sd->dl = edgelengths[ki] / (double)nsub;
+
+    anuga_int neighbour = neighbours[ki];
+    int is_boundary = (neighbour < 0);
+    double hre;
+    if (is_boundary) {
+        anuga_int m = -neighbour - 1;
+        sd->qr[0] = stage_bv[m];
+        sd->qr[1] = xmom_bv[m];
+        sd->qr[2] = ymom_bv[m];
+        hre = fmax(sd->qr[0] - bed_ev[ki], 0.0);
+    } else {
+        anuga_int nm = 3 * neighbour + neighbour_edges[ki];
+        sd->qr[0] = stage_ev[nm];
+        sd->qr[1] = xmom_ev[nm];
+        sd->qr[2] = ymom_ev[nm];
+        hre = height_ev[nm];
+    }
+    if (hre < SUBGRID_H_DRY) { sd->qr[1] = 0.0; sd->qr[2] = 0.0; }
+
+    // conveyance split: scaling the side's momentum by w_j scales the
+    // kernel's velocity uh / h_edge to u_j
+    double aL = 0.0, aR = 0.0;
+    int splitL = 0, splitR = 0;
+    if (split) {
+        splitL = splitR = 1;
+        aL = (hle > 0.0) ? cell_neff[k] / cbrt(hle * hle) : 0.0;
+        if (!is_boundary) {
+            aR = (hre > 0.0) ? cell_neff[neighbour] / cbrt(hre * hre) : 0.0;
+        }
+    }
+    sd->hle = hle; sd->hre = hre; sd->aL = aL; sd->aR = aR;
+    sd->splitL = splitL; sd->splitR = splitR; sd->is_boundary = is_boundary;
+    sd->kn = ki * nsub;
+}
+
+// A slot's side data in 16 planes of 3n (written once a step by the slot pass,
+// read by the subface and sum passes, which then repeat none of its work).
+#define SUBGRID_SIDE_N 16
+static inline void core_subgrid_side_store(const struct subgrid_side *sd, double * restrict sc,
+                                           anuga_int ki, anuga_int n3) {
+    sc[0 * n3 + ki] = sd->ql[0]; sc[1 * n3 + ki] = sd->ql[1]; sc[2 * n3 + ki] = sd->ql[2];
+    sc[3 * n3 + ki] = sd->qr[0]; sc[4 * n3 + ki] = sd->qr[1]; sc[5 * n3 + ki] = sd->qr[2];
+    sc[6 * n3 + ki] = sd->hle; sc[7 * n3 + ki] = sd->hre; sc[8 * n3 + ki] = sd->aL; sc[9 * n3 + ki] = sd->aR;
+    sc[10 * n3 + ki] = sd->n1; sc[11 * n3 + ki] = sd->n2; sc[12 * n3 + ki] = sd->dl;
+    sc[13 * n3 + ki] = (double) sd->splitL; sc[14 * n3 + ki] = (double) sd->splitR;
+    sc[15 * n3 + ki] = (double) sd->is_boundary;
+}
+static inline void core_subgrid_side_load(const double * restrict sc, anuga_int ki, anuga_int n3,
+                                          anuga_int nsub, struct subgrid_side *sd) {
+    sd->ql[0] = sc[0 * n3 + ki]; sd->ql[1] = sc[1 * n3 + ki]; sd->ql[2] = sc[2 * n3 + ki];
+    sd->qr[0] = sc[3 * n3 + ki]; sd->qr[1] = sc[4 * n3 + ki]; sd->qr[2] = sc[5 * n3 + ki];
+    sd->hle = sc[6 * n3 + ki]; sd->hre = sc[7 * n3 + ki]; sd->aL = sc[8 * n3 + ki]; sd->aR = sc[9 * n3 + ki];
+    sd->n1 = sc[10 * n3 + ki]; sd->n2 = sc[11 * n3 + ki]; sd->dl = sc[12 * n3 + ki];
+    sd->splitL = (int) sc[13 * n3 + ki]; sd->splitR = (int) sc[14 * n3 + ki];
+    sd->is_boundary = (int) sc[15 * n3 + ki];
+    sd->kn = ki * nsub;
+}
+
+// Subface j: o[0..2] its flux, o[3] its pressure term, o[4] hc (squared into the
+// bed-source term, dry or not, as B += hc * hc so the sum rounds as the single loop did), o[5] its wave speed, or -1 where both sides are dry (the
+// sum then skips it, as the single loop did).
+static inline void core_subgrid_subface(const struct subgrid_side *sd, anuga_int j, double eta_c,
+                                        double g, double epsilon, anuga_int low_froude,
+                                        const double * restrict sub_z, const double * restrict sub_invn,
+                                        double * restrict o, anuga_int st) {
+    double ef[3], qlj[3], qrj[3];
+    double zj = sub_z[sd->kn + j];
+    double hc = fmax(eta_c - zj, 0.0);
+    o[4 * st] = hc;
+    double hL = fmax(sd->ql[0] - zj, 0.0);
+    double hR = fmax(sd->qr[0] - zj, 0.0);
+    if (hL == 0.0 && hR == 0.0) {
+        o[0 * st] = o[1 * st] = o[2 * st] = o[3 * st] = 0.0;
+        o[5 * st] = -1.0;
+        return;
+    }
+    double wL = 1.0, wR = 1.0;
+    if (sd->splitL) wL = sd->aL * cbrt(hL * hL) * sub_invn[sd->kn + j];
+    if (sd->splitR) wR = sd->is_boundary ? wL : sd->aR * cbrt(hR * hR) * sub_invn[sd->kn + j];
+    qlj[0] = sd->ql[0];
+    qrj[0] = sd->qr[0];
+    qlj[1] = sd->ql[1] * wL;
+    qlj[2] = sd->ql[2] * wL;
+    qrj[1] = sd->qr[1] * wR;
+    qrj[2] = sd->qr[2] * wR;
+    double ms = 0.0, pf = 0.0;
+    gpu_flux_function_central(qlj, qrj, hL, hR, sd->hle, sd->hre, sd->n1, sd->n2,
+                              epsilon, zj, g, ef, &ms, &pf, low_froude);
+    o[0 * st] = ef[0];
+    o[1 * st] = ef[1];
+    o[2 * st] = ef[2];
+    o[3 * st] = pf;
+    o[5 * st] = ms;
+}
+
+// The slot's sums over its subfaces in order (sub: from core_subgrid_subface,
+// component c of subface j at sub[c * st + j * sj], or NULL to compute them here): out[0..2] the advective
+// flux F0, F1, F2 (length-scaled, this cell's sign), out[3] the pressure and
+// bed-source work, out[4] the largest wave speed.
+static inline void core_subgrid_slot(anuga_int k, int i, double eta_c, SUBGRID_SLOT_PARAMS,
+                                     const double * restrict sub, anuga_int st, anuga_int sj,
+                                     const double * restrict side, anuga_int n3,
+                                     double * restrict out) {
+    struct subgrid_side sd;
+    if (side != NULL) core_subgrid_side_load(side, 3 * k + i, n3, nsub, &sd);
+    else core_subgrid_side(k, i, split, g, epsilon, low_froude, nsub, stage_ev, xmom_ev, ymom_ev, height_ev,
+                           bed_ev, stage_bv, xmom_bv, ymom_bv, neighbours, neighbour_edges, normals,
+                           edgelengths, sub_z, sub_invn, cell_neff, &sd);
+    double F0 = 0.0, F1 = 0.0, F2 = 0.0, P = 0.0, B = 0.0, smax = 0.0;
+    for (anuga_int j = 0; j < nsub; j++) {
+        double ob[6];
+        const double *o = ob;
+        anuga_int c = 1;
+        if (sub != NULL) { o = sub + j * sj; c = st; }
+        else core_subgrid_subface(&sd, j, eta_c, g, epsilon, low_froude, sub_z, sub_invn, ob, 1);
+        B += o[4 * c] * o[4 * c];
+        if (o[5 * c] < 0.0) continue;
+        F0 += o[0];
+        F1 += o[c];
+        F2 += o[2 * c];
+        P += o[3 * c];
+        smax = fmax(smax, o[5 * c]);
+    }
+    const double dl = sd.dl;
+    F0 *= -dl;
+    F1 *= -dl;
+    F2 *= -dl;
+    double work = (P - 0.5 * g * B) * dl;
+    out[0] = F0;
+    out[1] = F1;
+    out[2] = F2;
+    out[3] = work;
+    out[4] = smax;
+}
+
+// What a slot adds to its cell's sums (the same statements in both paths).
+static inline void core_subgrid_slot_add(const double * restrict o, double n1, double n2,
+        double *seu, double *xeu, double *yeu, double *xpr, double *ypr, double *speed_max_cell) {
+    *seu += o[0];
+    *xeu += o[1] - n1 * o[3];
+    *yeu += o[2] - n2 * o[3];
+    *xpr -= n1 * o[3];
+    *ypr -= n2 * o[3];
+    *speed_max_cell = fmax(*speed_max_cell, o[4]);
+}
+#pragma omp end declare target
+
+#define SUBGRID_SLOT_ARGS split, g, epsilon, low_froude, nsub, stage_ev, xmom_ev, ymom_ev, height_ev, bed_ev, \
+    stage_bv, xmom_bv, ymom_bv, neighbours, neighbour_edges, normals, edgelengths, sub_z, sub_invn, cell_neff
+
+// edge_scratch (5 x 3n) and sub_scratch (6 x 3n nsub + 16 x 3n), or NULL: with
+// them a first pass sets up each slot's two sides (a thread per slot), a second
+// computes the subfaces (a thread per subface), a third sums each slot's subfaces
+// in order and a fourth sums the slots per cell in slot order. The serial loop over a cell's 3 x nsub subfaces in one thread left the
+// device a thread per cell (18k on Towradgi) and set the kernel's time (#508,
+// 2026-12-12). The results are the same as the single pass.
 double core_compute_fluxes_subgrid(struct domain *D, int substep_count,
                                    int timestep_fluxcalls,
                                    const double * restrict sub_z, anuga_int nsub,
                                    double * restrict slot_flux, double * restrict cell_pres,
                                    const double * restrict sub_invn,
-                                   const double * restrict cell_neff) {
+                                   const double * restrict cell_neff,
+                                   double * restrict edge_scratch, double * restrict sub_scratch) {
     anuga_int n = D->number_of_elements;
     int split = (sub_invn != NULL && cell_neff != NULL);
     double g = D->g;
@@ -4899,112 +5089,83 @@ double core_compute_fluxes_subgrid(struct domain *D, int substep_count,
 
     double local_timestep = 1.0e+100;
     double boundary_flux_sum_substep = 0.0;
+    const int two_pass = (edge_scratch != NULL && sub_scratch != NULL);
 
     // Mode 2: every array, the arguments included, is present on the device
     // (gpu_subgrid_init maps the arguments); D itself is not, so nothing below
-    // may read D-> inside the loop.
+    // may read D-> inside the loops.
+    if (two_pass) {
+        // a thread per subface, then a thread per slot summing them in order;
+        // subface j of slot ki at s = ki * nsub + j (a warp spans two slots, which
+        // share their side data), each component in a plane of 3n nsub
+        const anuga_int ns = 3 * n * nsub, n3 = 3 * n;
+        double * restrict side = sub_scratch + 6 * ns;      // SUBGRID_SIDE_N planes of 3n after the subfaces'
+        #ifdef CPU_ONLY_MODE
+        #pragma omp parallel for
+        #else
+        #pragma omp target teams distribute parallel for
+        #endif
+        for (anuga_int ki = 0; ki < n3; ki++) {
+            const anuga_int k = ki / 3;
+            struct subgrid_side sd;
+            core_subgrid_side(k, (int)(ki - 3 * k), SUBGRID_SLOT_ARGS, &sd);
+            core_subgrid_side_store(&sd, side, ki, n3);
+        }
+        #ifdef CPU_ONLY_MODE
+        #pragma omp parallel for
+        #else
+        #pragma omp target teams distribute parallel for
+        #endif
+        for (anuga_int s = 0; s < ns; s++) {
+            const anuga_int ki = s / nsub, j = s - ki * nsub, k = ki / 3;
+            struct subgrid_side sd;
+            core_subgrid_side_load(side, ki, n3, nsub, &sd);
+            core_subgrid_subface(&sd, j, stage_cv[k], g, epsilon, low_froude, sub_z, sub_invn,
+                                 sub_scratch + s, ns);
+        }
+        #ifdef CPU_ONLY_MODE
+        #pragma omp parallel for
+        #else
+        #pragma omp target teams distribute parallel for
+        #endif
+        for (anuga_int ki = 0; ki < 3 * n; ki++) {
+            const anuga_int k = ki / 3;
+            core_subgrid_slot(k, (int)(ki - 3 * k), stage_cv[k], SUBGRID_SLOT_ARGS,
+                              sub_scratch + ki * nsub, 3 * n * nsub, 1,
+                              sub_scratch + 6 * 3 * n * nsub, 3 * n, edge_scratch + 5 * ki);
+        }
+    }
+
     #ifdef CPU_ONLY_MODE
     #pragma omp parallel for reduction(min:local_timestep) reduction(+:boundary_flux_sum_substep)
     #else
     #pragma omp target teams distribute parallel for reduction(min:local_timestep) reduction(+:boundary_flux_sum_substep)
     #endif
     for (anuga_int k = 0; k < n; k++) {
-        double ql[3], qr[3], ef[3];
         double speed_max_cell = 0.0;
         double seu = 0.0, xeu = 0.0, yeu = 0.0, xpr = 0.0, ypr = 0.0;
         double eta_c = stage_cv[k];
 
         for (int i = 0; i < 3; i++) {
             anuga_int ki = 3 * k + i;
-            ql[0] = stage_ev[ki];
-            ql[1] = xmom_ev[ki];
-            ql[2] = ymom_ev[ki];
-            double hle = height_ev[ki];
-            if (hle < SUBGRID_H_DRY) { ql[1] = 0.0; ql[2] = 0.0; }
-            double n1 = normals[2 * ki];
-            double n2 = normals[2 * ki + 1];
-            double dl = edgelengths[ki] / (double)nsub;
-
-            anuga_int neighbour = neighbours[ki];
-            int is_boundary = (neighbour < 0);
-            double hre;
-            if (is_boundary) {
-                anuga_int m = -neighbour - 1;
-                qr[0] = stage_bv[m];
-                qr[1] = xmom_bv[m];
-                qr[2] = ymom_bv[m];
-                hre = fmax(qr[0] - bed_ev[ki], 0.0);
-            } else {
-                anuga_int nm = 3 * neighbour + neighbour_edges[ki];
-                qr[0] = stage_ev[nm];
-                qr[1] = xmom_ev[nm];
-                qr[2] = ymom_ev[nm];
-                hre = height_ev[nm];
-            }
-            if (hre < SUBGRID_H_DRY) { qr[1] = 0.0; qr[2] = 0.0; }
-
-            // conveyance split: scaling the side's momentum by w_j scales the
-            // kernel's velocity uh / h_edge to u_j
-            double aL = 0.0, aR = 0.0;
-            int splitL = 0, splitR = 0;
-            if (split) {
-                splitL = splitR = 1;
-                aL = (hle > 0.0) ? cell_neff[k] / cbrt(hle * hle) : 0.0;
-                if (!is_boundary) {
-                    aR = (hre > 0.0) ? cell_neff[neighbour] / cbrt(hre * hre) : 0.0;
-                }
-            }
-            double qlj[3], qrj[3];
-            qlj[0] = ql[0];
-            qrj[0] = qr[0];
-
-            double F0 = 0.0, F1 = 0.0, F2 = 0.0, P = 0.0, B = 0.0, smax = 0.0;
-            const anuga_int kn = ki * nsub;
-            for (anuga_int j = 0; j < nsub; j++) {
-                double zj = sub_z[kn + j];
-                double hc = fmax(eta_c - zj, 0.0);
-                B += hc * hc;
-                double hL = fmax(ql[0] - zj, 0.0);
-                double hR = fmax(qr[0] - zj, 0.0);
-                if (hL == 0.0 && hR == 0.0) continue;
-                double wL = 1.0, wR = 1.0;
-                if (splitL) wL = aL * cbrt(hL * hL) * sub_invn[kn + j];
-                if (splitR) wR = is_boundary ? wL : aR * cbrt(hR * hR) * sub_invn[kn + j];
-                qlj[1] = ql[1] * wL;
-                qlj[2] = ql[2] * wL;
-                qrj[1] = qr[1] * wR;
-                qrj[2] = qr[2] * wR;
-                double ms = 0.0, pf = 0.0;
-                gpu_flux_function_central(qlj, qrj, hL, hR, hle, hre, n1, n2,
-                                          epsilon, zj, g, ef, &ms, &pf, low_froude);
-                F0 += ef[0];
-                F1 += ef[1];
-                F2 += ef[2];
-                P += pf;
-                smax = fmax(smax, ms);
-            }
-            F0 *= -dl;
-            F1 *= -dl;
-            F2 *= -dl;
-            double work = (P - 0.5 * g * B) * dl;
-
-            seu += F0;
-            xeu += F1 - n1 * work;
-            yeu += F2 - n2 * work;
-            xpr -= n1 * work;
-            ypr -= n2 * work;
+            double ob[5];
+            const double *o = ob;
+            if (two_pass) o = edge_scratch + 5 * ki;
+            else core_subgrid_slot(k, i, eta_c, SUBGRID_SLOT_ARGS, NULL, 0, 0, NULL, 0, ob);
+            core_subgrid_slot_add(o, normals[2 * ki], normals[2 * ki + 1],
+                                  &seu, &xeu, &yeu, &xpr, &ypr, &speed_max_cell);
             if (slot_flux != NULL) {
-                slot_flux[3 * ki] = F0;
-                slot_flux[3 * ki + 1] = F1;
-                slot_flux[3 * ki + 2] = F2;
+                slot_flux[3 * ki] = o[0];
+                slot_flux[3 * ki + 1] = o[1];
+                slot_flux[3 * ki + 2] = o[2];
             }
-            speed_max_cell = fmax(speed_max_cell, smax);
-
             if (tri_full_flag != NULL) {
+                anuga_int neighbour = neighbours[ki];
+                int is_boundary = (neighbour < 0);
                 int is_full = (tri_full_flag[k] == 1);
                 int nb_ghost = (!is_boundary && tri_full_flag[neighbour] == 0);
                 if ((is_boundary && is_full) || (is_full && nb_ghost)) {
-                    boundary_flux_sum_substep += F0;
+                    boundary_flux_sum_substep += o[0];
                 }
             }
         }
@@ -5190,8 +5351,14 @@ void core_subgrid_table_conveyance(anuga_int n, anuga_int m, const double * rest
 // R = (a, b; b, d) at level e
 static inline void core_subgrid_tensor_at(double e, const double *lv, const double *R, anuga_int L,
                                           double *a, double *b, double *d) {
-    anuga_int cnt = 0;
-    for (anuga_int l = 0; l < L; l++) cnt += (lv[l] <= e);
+    // count of levels <= e; lv is non-decreasing (SubgridTables.add_tensor), so a
+    // binary search gives the linear scan's count (#508 kernel cost, 2026-12-12)
+    anuga_int lo = 0, hi = L;
+    while (lo < hi) {
+        const anuga_int mid = (lo + hi) / 2;
+        if (lv[mid] <= e) lo = mid + 1; else hi = mid;
+    }
+    anuga_int cnt = lo;
     anuga_int j = cnt - 1;
     if (j < 0) j = 0;
     if (j > L - 2) j = L - 2;
@@ -5398,6 +5565,31 @@ double core_subgrid_pond_exchange(struct domain *D, anuga_int m,
     return moved;
 }
 
+// Number of entries of V[0:m] that are <= t, as the linear scan counts them.
+// V (SubgridTables.Vb = j z_j - S_j) is non-decreasing up to rounding: where beds
+// tie, independently rounded entries can fall by a few ulp (up to 4e-12 m seen on
+// Towradgi). A binary search finds the crossing; scans either side then extend
+// it until an entry is clear of t by more than a bound on that noise, and count
+// the entries in between one by one. Everything below the window is <= t, all
+// above it > t, so the count is the linear scan's, at a few loads in a wet cell.
+#pragma omp declare target
+static inline anuga_int core_subgrid_count_le(const double * restrict V, anuga_int m, double t) {
+    if (!(t == t)) return 0;                              // NaN: nothing compares <= it
+    const double tol = 1.0e-9 * (fabs(t) + fabs(V[m - 1]) + 1.0);
+    anuga_int lo = 0, hi = m;
+    while (lo < hi) {
+        const anuga_int mid = (lo + hi) / 2;
+        if (V[mid] <= t) lo = mid + 1; else hi = mid;
+    }
+    anuga_int a = lo, b = lo;                             // window [a, b)
+    while (a > 0 && V[a - 1] > t - tol) a--;              // V[a-1] <= t - tol: it and all before count
+    while (b < m && V[b] <= t + tol) b++;                 // V[b] > t + tol: it and all after do not
+    anuga_int cnt = a;
+    for (anuga_int k = a; k < b; k++) cnt += (V[k] <= t);
+    return cnt;
+}
+#pragma omp end declare target
+
 // ----------------------------------------------------------------------------
 // The storage operator's per-step update in one pass (#508; mode 2 runs it on
 // the device, so the subgrid step needs no host round trip). It is what
@@ -5435,7 +5627,7 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
                                    double cap_min_fraction, double max_step,
                                    anuga_int tL, const double * restrict tlev,
                                    const double * restrict tR, int tensor_form, double fr_cap,
-                                   double * restrict tfull) {
+                                   double * restrict tfull, const unsigned char * restrict uniform) {
     anuga_int n = D->number_of_elements;
     double g = D->g;
     const double hfric = D->minimum_allowed_height;     // the Manning term is off below this depth
@@ -5467,8 +5659,11 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
         if (h < 0.0) h = 0.0;
         const double target = (double) m * h;
         const anuga_int im = i * m;
-        anuga_int cnt = 0;
-        for (anuga_int k = 0; k < m; k++) cnt += (tV[im + k] <= target);
+        // a dry cell (target 0) has a fixed count, worked out once (uniform[i] >> 1
+        // holds it, +1): an ordinary cell's row is rounding noise about 0, which
+        // the window would scan whole
+        const anuga_int cnt = (uniform != NULL && target == 0.0) ? (anuga_int) (uniform[i] >> 1) - 1
+                                                                 : core_subgrid_count_le(tV + im, m, target);
         anuga_int j = cnt - 1;
         if (j < 0) j = 0;
         const double e = (target + tS[im + j]) / (double) (j + 1);
@@ -5478,11 +5673,30 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
         double acc = 0.0;
         anuga_int wet = 0;
         if (e > tz[im]) {
-            for (anuga_int k = 0; k < m; k++) {
-                const double hk = e - tz[im + k];
-                if (hk <= 0.0) continue;
-                wet++;
-                acc += pow(hk, p53) * tinvn[im + k];
+            // tz is sorted along the row, so the first dry sub-triangle ends the wet
+            // ones; an ordinary cell's equal beds give equal depths, so the power is
+            // reused (the same terms in the same order as summing every k)
+            double hprev = -1.0, ph = 0.0;
+            if (uniform != NULL && (uniform[i] & 1)) {
+                // one bed and one n for the whole row (an ordinary cell): the
+                // same terms without loading the row
+                const double hk = e - tz[im], inv = tinvn[im];
+                ph = pow(hk, p53);
+                for (anuga_int k = 0; k < m; k++) {
+                    wet++;
+                    acc += ph * inv;
+                }
+            } else {
+                for (anuga_int k = 0; k < m; k++) {
+                    const double hk = e - tz[im + k];
+                    if (hk <= 0.0) break;
+                    wet++;
+                    if (hk != hprev) {
+                        ph = pow(hk, p53);
+                        hprev = hk;
+                    }
+                    acc += ph * tinvn[im + k];
+                }
             }
         }
         const double kc = acc / (double) m;

@@ -654,7 +654,8 @@ double gpu_evolve_one_euler_step(struct gpu_domain *GD, double max_timestep, int
     if (SG != NULL) {
         local_timestep = core_compute_fluxes_subgrid(&GD->D, 0, 1, SG->sub_z, SG->nsub,
                                                      SG->slot_flux, SG->cell_pres,
-                                                     SG->sub_invn, SG->cell_neff);
+                                                     SG->sub_invn, SG->cell_neff, SG->edge_scratch,
+                                                     SG->sub_scratch);
     } else {
         local_timestep = as_c ? core_compute_fluxes_scatter_on(&GD->D, 0, 1, as_e, as_ne)
                               : gpu_flux_phase(GD, 0, 1);

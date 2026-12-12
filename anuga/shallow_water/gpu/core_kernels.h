@@ -114,7 +114,8 @@ double core_compute_fluxes_subgrid(struct domain *D, int substep_count,
                                    int timestep_fluxcalls,
                                    const double *sub_z, anuga_int nsub,
                                    double *slot_flux, double *cell_pres,
-                                   const double *sub_invn, const double *cell_neff);
+                                   const double *sub_invn, const double *cell_neff,
+                                   double *edge_scratch, double *sub_scratch);
 // Draining-time limiter for it (needs slot_flux / cell_pres from the kernel).
 anuga_int core_subgrid_drain_limit(struct domain *D, double dt,
                                    const double *slot_flux, const double *cell_pres,
@@ -135,6 +136,9 @@ void core_subgrid_table_tensor_ratio(anuga_int n, anuga_int L, const double *eta
                                      const double *tR, int flow_form, double *out);
 // The storage operator's whole per-step update in one pass (mode 2: on the
 // device). Returns the step cap, or max_step when no cell is wet.
+// uniform (n, may be NULL): bit 0 set where a row has one bed and one 1/n (an
+// ordinary cell), which skips loading the row; the higher bits hold 1 + the
+// row's count of tV <= 0 (m <= 126). The results are the same.
 double core_subgrid_storage_update(struct domain *D, anuga_int m,
                                    const double *tz, const double *tV, const double *tS,
                                    const double *tinvn, const double *n_base,
@@ -142,7 +146,7 @@ double core_subgrid_storage_update(struct domain *D, anuga_int m,
                                    double cap_min_depth, double cap_min_fraction,
                                    double max_step, anuga_int tL, const double *tlev,
                                    const double *tR, int tensor_form, double fr_cap,
-                                   double *tfull);
+                                   double *tfull, const unsigned char *uniform);
 // The transverse part of the whole tensor friction (tensor_form 2 and 3), after
 // the step's momentum update; tfull (n, 4) from core_subgrid_storage_update.
 void core_subgrid_tensor_transverse(struct domain *D, double dt, const double *tfull);

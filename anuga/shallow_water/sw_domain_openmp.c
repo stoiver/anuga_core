@@ -147,7 +147,7 @@ double _openmp_compute_fluxes_subgrid(const struct domain *__restrict D,
   double local_timestep = core_compute_fluxes_subgrid((struct domain *)D, substep_count,
                                                       D->timestep_fluxcalls, sub_z, nsub,
                                                       slot_flux, cell_pres,
-                                                      sub_invn, cell_neff);
+                                                      sub_invn, cell_neff, NULL, NULL);
   if (substep_count == 0) {
     timestep = local_timestep;
   }

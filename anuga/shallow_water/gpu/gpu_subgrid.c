@@ -55,6 +55,14 @@ int gpu_subgrid_init(struct gpu_domain *GD, anuga_int nsub, anuga_int m,
             return -1;
         }
     }
+    S->edge_scratch = (double *) calloc((size_t) (15 * n), sizeof(double));
+    S->sub_scratch = (double *) calloc((size_t) (18 * n * nsub + 48 * n), sizeof(double));
+    if (S->edge_scratch == NULL || S->sub_scratch == NULL) {
+        free(S->edge_scratch); free(S->sub_scratch);
+        free(S->slot_flux); free(S->cell_pres); free(S->phi); free(S);
+        gpu_set_error(GD, "gpu_subgrid_init: out of memory for the edge flux scratch");
+        return -1;
+    }
     // The friction the storage operator set on the host, and the bed and level
     // of set_initial_level, may be newer than the device copies.
     double *friction_cv = GD->D.friction_centroid_values;
@@ -71,6 +79,23 @@ int gpu_subgrid_init(struct gpu_domain *GD, anuga_int nsub, anuga_int m,
         double *sf = S->slot_flux, *cp = S->cell_pres, *ph = S->phi;
         #pragma omp target enter data map(to: sf[0:9*n], cp[0:2*n], ph[0:n])
     }
+    {
+        double *es = S->edge_scratch, *ss = S->sub_scratch;
+        #pragma omp target enter data map(alloc: es[0:15*n], ss[0:18*n*nsub+48*n])
+    }
+    S->uniform = (m <= 126) ? (unsigned char *) calloc((size_t) n, sizeof(unsigned char)) : NULL;
+    if (S->uniform != NULL) {
+        for (anuga_int i = 0; i < n; i++) {
+            const double *zr = tz + i * m, *vr = tinvn + i * m;
+            int u = (zr[0] == zr[m - 1]);              // sorted: the ends equal means every bed does
+            for (anuga_int k = 1; u && k < m; k++) u = (vr[k] == vr[0]);
+            anuga_int c0 = 0;                          // the dry count, as the linear scan has it
+            for (anuga_int k = 0; k < m; k++) c0 += (tV[i * m + k] <= 0.0);
+            S->uniform[i] = (unsigned char) (u | ((c0 + 1) << 1));
+        }
+        unsigned char *un = S->uniform;
+        #pragma omp target enter data map(to: un[0:n])
+    }
     GD->subgrid = S;
     return 0;
 }
@@ -81,7 +106,8 @@ double gpu_subgrid_storage_update(struct gpu_domain *GD, double max_step) {
     S->cap = core_subgrid_storage_update(&GD->D, S->m, S->tz, S->tV, S->tS, S->tinvn,
                                          S->n_base, S->cell_neff, S->cfl, S->cap_exponent,
                                          S->cap_min_depth, S->cap_min_fraction, max_step,
-                                         S->tL, S->tlev, S->tR, S->tensor_form, S->fr_cap, S->tfull);
+                                         S->tL, S->tlev, S->tR, S->tensor_form, S->fr_cap, S->tfull,
+                                         S->uniform);
     return S->cap;
 }
 
@@ -175,6 +201,16 @@ void gpu_subgrid_finalize(struct gpu_domain *GD) {
         double *sf = S->slot_flux, *cp = S->cell_pres, *ph = S->phi;
         #pragma omp target exit data map(delete: sf[0:9*n], cp[0:2*n], ph[0:n])
         free(S->slot_flux); free(S->cell_pres); free(S->phi);
+    }
+    if (S->edge_scratch != NULL) {
+        double *es = S->edge_scratch, *ss = S->sub_scratch;
+        #pragma omp target exit data map(delete: es[0:15*n], ss[0:18*n*nsub+48*n])
+        free(es); free(ss);
+    }
+    if (S->uniform != NULL) {
+        unsigned char *un = S->uniform;
+        #pragma omp target exit data map(delete: un[0:n])
+        free(un);
     }
     if (S->tlev != NULL) {
         anuga_int tL = S->tL;
