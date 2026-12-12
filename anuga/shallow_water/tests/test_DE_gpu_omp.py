@@ -1157,14 +1157,25 @@ class Test_GPU_RK3(unittest.TestCase):
         compiled host kernels, so they agree to machine precision. On a real
         GPU (gpu_offload=true) the device executes the same algorithm with a
         different floating-point evaluation order (fma/contraction, reduction
-        order), so the agreement is only to ~1e-9, not 1e-12. Pick the tolerance
-        accordingly.
+        order), so the two start ~1e-16 apart, and this case does not keep it
+        there: the dam breaks onto a dry bed, and once a cell at the front sits
+        on a wetting threshold the two modes can take it opposite ways, a jump
+        of ~1e-6 m in one step. The case amplifies any perturbation the same way
+        on the CPU (1e-15 m in the initial stage grows to ~1e-7 m within 3 s), so
+        on a GPU build the pointwise tolerance is 1e-5 m, and the water volume,
+        which a real wetting or drying error would change, is checked tightly.
         """
         import anuga
         from anuga.shallow_water.sw_domain_gpu_ext import sync_to_device, sync_from_device
 
         cpu_d = self._create_domain('rk3_cpu')
         gpu_d = self._create_domain('rk3_gpu')
+
+        def volume(d):
+            h = (d.quantities['stage'].centroid_values
+                 - d.quantities['elevation'].centroid_values)
+            return float(np.sum(d.areas * h))
+        v0 = volume(cpu_d)
 
         cpu_d.set_multiprocessor_mode(1)
         for _ in cpu_d.evolve(yieldstep=2.0, finaltime=10.0):
@@ -1176,13 +1187,20 @@ class Test_GPU_RK3(unittest.TestCase):
             pass
         sync_from_device(gpu_d.gpu_interface.gpu_dom)
 
-        atol = 1e-8 if anuga.gpu_offload_enabled() else 1e-12
+        atol = 1e-5 if anuga.gpu_offload_enabled() else 1e-12
         for qname in ['stage', 'xmomentum', 'ymomentum']:
             np.testing.assert_allclose(
                 gpu_d.quantities[qname].centroid_values,
                 cpu_d.quantities[qname].centroid_values,
                 rtol=0, atol=atol,
                 err_msg=f'RK3 dam-break: {qname} mismatch mode=1 vs mode=2')
+
+        # Reflective walls all round: both modes must keep the initial volume.
+        for label, d in (('mode=1', cpu_d), ('mode=2', gpu_d)):
+            self.assertAlmostEqual(volume(d) / v0, 1.0, delta=1e-10,
+                                   msg=f'RK3 dam-break: {label} volume not conserved')
+        self.assertAlmostEqual(volume(gpu_d) / volume(cpu_d), 1.0, delta=1e-12,
+                               msg='RK3 dam-break: volume differs mode=1 vs mode=2')
 
     def test_saxpy3_kernel(self):
         """saxpy3_conserved_quantities_gpu computes (a*Q + b*backup)/c correctly."""
