@@ -199,8 +199,9 @@ None. The GPU is idle.
 
 ## Queue / open items
 
-1. Blockage fit: done and confirmed 2026-12-11 (above). Open: Pioneer above 50% (the fit is at the grid
-   edge) against the early rise at the gauge; Pioneer marks 6 and 7.
+1. Blockage fit: std_x4 grid done 2026-12-13 (Log): Princes 0%, Pioneer 50%. Open: the gauge 0.5-0.9 m high
+   before and after the peak (not the bridge, rain losses or the dry start; see the gauge runs); Pioneer marks
+   6 and 7 low.
 2. Princes Hwy marks 11 and 14: why subJ and the standard model respond differently (existing output).
 3. Main creek: subJ's residual at 4.925 to 5.025 km; whether the standard level has settled (steps -0.10 and
    -0.07 m at 0.64 m2). A finer zone would cost over 12 h.
@@ -269,3 +270,133 @@ None. The GPU is idle.
 - Tests: CPU fast suite 3,851 pass; test_mode2 and test_tensor_full exit 0 on both builds (GPU test_mode2's legacy-vs-unified roundoff moved at 1e-14 m, cause not traced); new test_gpu_rate_batch passes on both builds.
 - Test_GPU_RK3 dam-break (mode 1 vs mode 2, 1.2e-6 m) failed on the GPU build: a real bug, the device not zeroing dry-cell momenta at a yield as the host does, fixed upstream in beabbd37. My first reading (roundoff amplified at the dry front, tolerance raised in 9f79b7a9) was wrong; 9f79b7a9 reverted (a37bc842) and upstream develop merged (00e38cc8): the test passes at 1e-10 on both builds, and the Towradgi 6 h check (k10) is bitwise k9.
 - Rain batching opened upstream as PR #559 (anuga-community develop).
+
+### std_x4 blockage grid 2026-12-13 (Princes 0/10/20% x Pioneer 40/50/60%)
+
+- 9 runs of `std_x4_enq` (69,308 cells, GPU, 817-819 s each), `results_towradgi/stdcase/std_x4_fit_pr*_pi*.toml`;
+  scored by `score_all.py` (`scores_table_fitx4.txt`), fitted by `fit_x4.py` (`fit_x4.txt`, `fit_x4.png`).
+- Princes: 0% best on every measure. Marks 12-14 rms 0.17 / 0.20 / 0.26 m at 0 / 10 / 20% (mean +0.05 -> +0.19);
+  it does not move the gauge or the Pioneer marks.
+- Pioneer: the gauge peak fixes it near 50% (error -0.05 / -0.01 / +0.05 m at 40 / 50 / 60%). The marks still
+  improve to the grid edge (rms 0.37 / 0.35 / 0.33, mean -0.32 / -0.29 / -0.26): 6 and 7 stay low whatever the
+  blockage. Combined (7 marks + peak) 0.282 / 0.269 / 0.257 at Princes 0%: the edge minimum is driven by the marks.
+- Gauge rms 8-16 h worsens with blockage (0.57 / 0.63 / 0.72): the model is 0.5-0.9 m high at the gauge before and
+  after the peak at every blockage (only the peak matches). At 60% the pulse at 9.6 h passes 3.3 m, so the
+  "3.3 m crossing" jumps to 9.36 h (an artefact, not a shift of the main rise).
+- Recommendation: Princes 0%, Pioneer 50% (gauge peak); more Pioneer blockage buys 0.02 m on the marks at the
+  cost of the hydrograph. Pioneer marks 6 and 7 and the first pulse need another explanation.
+
+### Pioneer Rd gauge runs 2026-12-13 (all Princes 0%, std_x4, `results_towradgi`)
+
+- Plots: `fit_x4_gauge_full.png` (from -9 h with rain), `nobr_gauge.png`, `il_gauge.png`, `cl_gauge.png`,
+  `warm_gauge.png`; scores in `scores_table_{il,cl,warm}.txt`. Levels in m: (pulse at 9.6 h, at 13 h, peak);
+  recorded (2.33, 1.93, 4.32).
+- Bridge opened (Pioneer 0%, `std_x4_nobr_pi00_b{1,3,10}`, Boyd `barrels`): 1 barrel (2.98, 2.38, 4.10), 3 barrels
+  (2.79, 2.31, 3.63). 10 barrels oscillates 0.5-1 m (the Boyd operator is unstable at that capacity; average
+  ~2.6, ~2.0, ~3.2). The bridge sets the peak; the levels before and after the peak barely move.
+- Initial loss (`make_il_rain.py`: copies of the rain .tms with the first L mm taken off, `Forcing/Rainfall/HortIL*`):
+  20 mm matches the first pulse at 4 h (1.6 against 1.74 m); no effect after 6 h; marks unchanged.
+- Continuing loss after 20 mm (2 / 4 / 6 mm/h): gauge rms 0.59 -> 0.51 / 0.44 / 0.39, 9.6 h 3.16 / 3.04 / 2.91,
+  but the 48-mark mean -0.075 -> -0.087 / -0.101 / -0.113. The gauge and the marks pull opposite ways.
+- Dry start: the 3 m3/s creek inflow needs ~6.5 h to reach the gauge, so with the 3 h burn-in the gauge reach is
+  dry until 2.7 h. A 12 h burn-in (`std_x4_warm12_pi50`) gives base flow 0.75 m from -5.5 h (recorded 0.70 m: the
+  supplied 3 m3/s is right), but from 3.5 h on the run is identical to the 3 h burn-in. The record rises from
+  -1.2 h, before the rain files start (only 4 of 62 gauges rain in the first minute): rain before t = 0 is missing.
+- East boundary is a constant stage 0.0 (no tide), so the tailwater cannot explain levels that are too high.
+- Open: why the model's response at mid flows is too strong (rain on the grid reaching the creek too fast; channel
+  conveyance or storage near the gauge; the gauge record itself).
+- Fine baseline against std_x4 at the gauge (`baseline_gauge.png`, both Pioneer 0%): the baseline matches the record
+  after the peak (1.92 against 1.93 m at 13 h); std_x4 is 0.45 m high. The coarse lower creek holds the level up.
+  Before the peak the baseline is also high (2.79 at 9.6 h): mesh is only part of that.
+- Lower creek refined (CreekBanks east of x 307350, Pioneer Rd to the mouth, at 8 m2; all Pioneer 50%, 20 mm loss;
+  `sflc_gauge.png`). Levels (9.6 h, peak, 13 h, 15 h); recorded (2.33, 4.32, 1.93, 1.18):
+  - std_x4 regions (3.26, 4.31, 2.59, 1.47), 795 s; + lower creek, regions `std_x4_lc8` (3.13, 4.22, 2.22, 1.21), 1,719 s.
+  - size field (`lc_mesh.py`, graded, 28 deg, riverwall breaklines): `std_sfx4` 70,944 cells (3.26, 4.38, 2.60, 1.56),
+    1,085 s; `std_sfx4lc8` 88,975 cells (3.09, 4.28, 2.16, 1.16), 1,863 s. Refining fixes the gauge after the peak.
+  - Marks: a different mesh realisation moves single marks far from the change by up to 0.57 m (31, 18, 43, 12, 14
+    between sfx4 and sfx4lc8, all west of x 306800); mark rms 0.319 / 0.354 is mesh noise, not the refinement.
+- Mark sampling (`marks_robust.py`): mesh noise between run pairs that differ only by the mesh (40 marks outside the
+  lower creek) is 0.12-0.21 m rms by single cell, 0.09-0.15 by linear interpolation of the wet cells' peak stage
+  (`lin`), 0.07-0.12 by a 20 m mean (biased +0.05 m: it takes in higher ground). Use `lin`; ~0.1 m is the floor.
+- Princes 0/10/20% on `mesh_sfx4lc8` (`princes_check.py`, Pioneer 50%, 20 mm): Princes marks rms (lin) 0.225 /
+  0.296 / 0.371 (std_x4: 0.171 / 0.203 / 0.262). Princes 0% holds on both meshes; mark 12 is +0.25 m at 0% on the
+  size-field mesh against -0.04 on std_x4 (mesh-sensitive near the bridge). Pioneer marks rms 0.43 on sfx4lc8
+  against 0.34 on std_x4: refining the lower creek lowers them, so they no longer back up the 60% edge of the grid.
+- Creek inlet: the 3 m3/s `Creek_Inlet_West` sits on the escarpment face inside the rained-on catchment (the
+  original script added 20 m3/s "for GPU testing"); about 12% of the event volume, double counted. Queued on
+  sfx4lc8: inlet removed, and 0.1 m3/s base flow at the creek head (x 304350, 12 h burn-in), each with the east
+  boundary at 0 m and with the tide (`east_tide.csv` from Forcing/Tide/Pioneer.tms, -0.35 to +0.65 m).
+  Result (gauge at 4.3 h / 9.6 h / peak / 13 h / 15 h; recorded 1.73 / 2.33 / 4.32 / 1.93 / 1.18): with the inlet
+  0.95 / 3.09 / 4.28 / 2.16 / 1.16; without it 0.29 / 2.99 / 4.26 / 2.05 / 1.01. Base flow 0.1 m3/s and the tide
+  change nothing at the gauge (the gauge cell sits dry at 0.17 m before the storm in all four runs, so the
+  recorded 0.70 m base level is not reproduced by either). Marks unchanged (rms 0.355 cell, 0.336 lin). Gauge rms
+  0.49 -> 0.58, all from the dry start and the missing 4 h pulse. Without the inlet the 9.6 h hump is still
+  0.66 m high and the tail after 14 h falls 0.2 m low. Evolve 1,633 s without the inlet against 1,863 s with it.
+- Losses without the inlet (queued 19:03, `go_loss2.sh`, tmux `loss2`): sfx4lc8, no inlet, tide; IL 0/10/20 mm x
+  CL 0/4 mm/h (IL20 CL0 is the noin_tide run above). Plot `plot_loss2.py` -> `loss2_gauge.png`.
+  Result (4.3 h / 9.6 h / peak / 13 h / 15 h; recorded 1.73 / 2.33 / 4.32 / 1.93 / 1.18): IL0 1.66 / 2.99 / 4.26 /
+  2.05 / 1.01; IL10 0.86 / 2.99 / ...; IL20 0.29 / 2.99 / ...; CL 4 mm/h takes 0.27-0.32 m off 9.6 h and 0.2 m off
+  13-15 h (1.82 / 0.80) whatever the IL. IL0 without the inlet recovers the 4 h pulse; IL only touches the first
+  pulse. Marks: CL0 rms 0.337 (lin) for every IL, CL4 0.344 (mean -0.095). Gauge rms 0-16 h 0.55 (IL0) to 0.71
+  (IL20 CL4), dominated by 0-3.5 h where the model sits at 0.2 m against about 1 m recorded. The record sits
+  about 0.5 m above the model at low flow both before the storm and after 14 h: an unmodelled low-flow control or
+  datum, so compare the gauge above about 1.5 m only. Choice: no inlet, tide, IL0, CL0. The 9.6 h hump (+0.66 m)
+  stays; it is not the inlet, the IL or the bridge (no-bridge runs left 9.6 h nearly unchanged).
+- Rainfall check (`rain_check.py` -> `rain_check.png`, no runs): the 49 polygons use 4 rain patterns (scaled per
+  polygon). Main pattern (1000 group, 57% of the area, east and centre) has a lull at 9.0-10.0 h (about 2 mm per
+  15 min) before the 10.25-11 h burst. The two western escarpment groups (100/101/200, 16%; 600/800/8002/801, 17%)
+  rain hard through 9-10 h (20-37 mm per 15 min) and lead the main pattern by 25-30 min in 6-12 h (cross-
+  correlation; no lead in 0-6 h, so not a fixed clock offset). 8-10 h depth: 85 mm on the 8 wettest western
+  polygons (38% of the area) against 48 mm elsewhere; west of x 306000 353 mm total against 303 mm east. That
+  western burst is what builds the 9.6 h hump. Candidates: western rain over-read (single gauges spread over large
+  escarpment polygons), forested escarpment losing more than the urban lower catchment, or storm timing.
+- Western rain tests (queued 22:36, `go_west.sh`, tmux `west`; `make_west_rain.py`; plot `plot_west.py` ->
+  `west_gauge.png`): sfx4lc8, IL0, no inlet, tide; CL 5 and 10 mm/h on the 21 polygons with centroid x < 306000
+  only (catchment mean 323 -> 287 / 264 mm), and the 600 group delayed 25 min and the 100 group 30 min.
+  Result (4.3 / 7 / 9.6 h / peak / 13 / 15 h; recorded 1.73 / 1.77 / 2.33 / 4.32 / 1.93 / 1.18; gauge rms 4-14 h;
+  marks lin mean/rms): all rain 1.66 / 2.10 / 2.99 / 4.26 / 2.05 / 1.01, 0.33, -0.072/0.337. CL5 west 1.29 / 1.80 /
+  2.73 / 4.23 / 1.89 / 0.83, 0.27, -0.093/0.343. CL10 west 1.10 / 1.58 / 2.41 / 4.19 / 1.79 / 0.72, 0.32,
+  -0.114/0.345. Delayed 1.50 / 1.91 / 2.69 / 4.15 / 2.42 / 1.15, 0.37, -0.120/0.357 (a new bump at 8 h, lower
+  peak, recession too high: timing rejected). CL4 everywhere 0.38. Western loss is the better lever: CL5 west
+  gives the best gauge fit so far; CL10 west matches 9.6 h but loses the 4 h pulse. The gauge and the marks pull
+  opposite ways again, but the marks move only 0.006-0.008 m rms (mesh noise is 0.13), so the gauge decides.
+- Base flow into the Pioneer branch (2026-12-14, analysis only: `baseflow_check.py`, `gauge_rating.py`):
+  - The whole 7.5 km2 catchment drains past the gauge (main stem). The 0.1 m3/s at x 304350 got only to x 305261
+    in 12 h: about 3,200 m3 sat in pits and wet films on the upper branch, none reached the gauge.
+  - The DEM holds no pool at the gauge (bed 0.17, spill to the sea 0.17).
+  - The record never drops below 0.70 m (-9 h to 62 h) and takes until about 28 h to fall back to it: a floor (a
+    pool behind a sill or closed entrance, or the logger floor), not base flow. By the model rating (transect at
+    the gauge) 0.70 m with no pool would need about 5 m3/s, impossible for the 8 h dry spell before the storm.
+    The tide never exceeds 0.65 m, so a pool perched at 0.70 m would not be tidal, which fits the flat record.
+    results.tex (run F) already tested a 0.7 m sill under the bridge and a lagoon perched at 0.7 m: marks moved
+    under 0.01 m; the gauge was not compared.
+  - Rating at the gauge (CL5 west run): 0.83 m 6.2 m3/s, 1.09 m 8.6, 1.27 m 14, 1.8 m 23, 2.7 m 50, 4.2 m 170.
+    The tail gap after 14 h (0.8 against 1.1 m) is about 2.5-3 m3/s, which is what the old 3 m3/s inlet supplied.
+  - The CL5 west loss removes 348,000 m3. Returned through a linear reservoir with k = 24 h it gives 0.7 m3/s at
+    4.3 h, 1.5 at 9.6 h, 2.1 at 13-16 h and 2.4 at 24 h: the tail's missing flow, little in the 9.6 h hump.
+  - Proposed: (1) pool: a 0.70 m sill across the mouth and initial stage 0.70 behind it; (2) delayed return of the
+    western loss as a rate over the upstream channel polygons (CreekBanksW0+W1, 0.33 km2), so it starts in the
+    channels and does not have to fill pits.
+  - The DEM closes the channel at Pioneer Rd (embankment, lowest point 2.94 m): below that all flow goes through
+    the Boyd culvert, whose invert comes from the enquiry cells (0.06 / 0.13). `invert_elevations = [0.70, 0.70]`
+    (toml-supported) gives a spill level of 0.70 at the gauge; the pool is 280 m of creek, 3,000 m2, 1,100 m3.
+- Spring runs (queued 08:09 2026-12-14, `go_spring.sh`, tmux `spring`; inputs `make_spring.py`; plot
+  `plot_spring.py` -> `spring_gauge.png`), sfx4lc8, IL0, CL5 west, tide, 12 h burn-in:
+  - springs: 0.1 m3/s in total in 7 inlets where channels draining >= 0.15 km2 cross the 50 m contour, split by
+    contributing area (34, 23, 15, 12, 6, 5, 4 L/s); the hollows on their flow paths start full
+    (`spring/wetstart_*.npy`, 65,000 m3, mostly ponds behind road culverts, about 9 mm over the catchment);
+  - + sill: Pioneer culvert invert 0.70, height 2.9 (soffit kept); smoke test held the gauge at 0.70;
+  - + delayed return: the CL5 west loss (348,000 m3) through a linear reservoir (k 24 h) as a rate over
+    CreekBanksW0+W1 (324,000 m2 of cells); 138,000 m3 returned by 24 h.
+
+**Spin-up queued (2026-12-14 09:13, tmux `spinup`, after the spring batch).** Run 1 (springs + wet start) is done: the springs never reach the gauge (0.17 m = bed, −12 h to 1 h); 4.3 h rises 1.29 → 1.62, nothing changes from 7 h on (16 h still 0.64 against 1.10). So, at Stephen's suggestion, fill the catchment with a storm first: `std_sfx4lc8_spinup` = 100 mm uniform over 0–12 h (no loss) on all 49 polygons, then 36 h of drainage, springs and the 0.70 m sill on, tide held at −0.35 (`make_spinup.py`). `go_stdenq_save.sh` (go_stdenq.sh + `SAVE_FINAL`) saves the final centroid stage to `stdcase/spring/spinup_final.npy`; `std_sfx4lc8_il0clw5_pi50_spun` (= spring_sill, CL5 west) starts from it at −3 h. CPU smoke test of the save passed.
+
+**Spring batch results (2026-12-14 10:28).** Gauge rms 4–14 h / −3–24 h; marks lin mean/rms: CL5 west 0.27/0.49, −0.093/0.343; + springs, wet start 0.21/0.44, same marks; + 0.70 m sill 0.33/**0.25**, −0.089/0.339; + delayed return (k 24 h) 0.37/0.29, −0.085/0.338. The springs never reach the gauge; the sill gives the 0.70 floor and the 15–22 h recession within ~0.07 m (16 h 1.03 vs 1.10), but adds ~0.2 m at 7–13 h (9.6 h 2.92 vs 2.33). The return lifts 16–24 h too much (24 h 1.28 vs 1.02): drop it. 1–3 h still 0.4 m low (0.72 at 1 h vs 1.12). Spin-up started 10:28.
+
+**Spin-up result (2026-12-14 12:02).** The spin-up gauge drains back to a steady 0.73 m from ~27 h (springs over the sill). `std_sfx4lc8_il0clw5_pi50_spun` against spring_sill (partial wet start), recorded in brackets: 1 h 0.80 / 0.72 (1.12), 3 h 1.10 / 0.93 (1.31), 4.3 h **2.20** / 1.85 (1.73), 7 h 2.09 / 2.05 (1.77), from 9.6 h on identical. Gauge rms 4–14 h 0.39 (0.33), −3–24 h 0.26 (0.25); marks lin −0.088/0.339 (unchanged). A full catchment helps the first 3 h a little but makes the 4 h pulse 0.47 m too high: the early-hours deficit is not antecedent storage. `plot_spun.py` → `spun_gauge.png`.
+
+**Pioneer blockage 40% / 60% queued (2026-12-14 12:22, tmux `pio`, `go_pio.sh`)** on the best set (CL5 west, springs, 0.70 m sill, partial wet start); waiter plots `pio_gauge.png` and scores the marks.
+
+**ARR Data Hub losses for Towradgi** (queried at 150.890 E, −34.379 S; saved as `results_towradgi/arr_datahub_towradgi.txt`). Region Illawarra/Shoalhaven. 2026 NSW losses (rural only): storm IL 30 mm at every AEP; CL 1.0 mm/h at 1%, 1.25 at 2%, 1.65 at 5%, 2.0 at 10%, 2.2 at 20%, 2.75 at 50% (use with 75th-percentile preburst for AEP ≤ 10%). The 2016 values were IL 69 mm, CL 3.9 mm/h. Our fitted CL 5 mm/h (west, no IL) is 5× the 1% rural CL, and the gauge's early rise wants IL near 0, not 30.
+
+**Pioneer blockage result (2026-12-14 13:54)**, best set: 40% / 50% / 60% → 9.6 h 2.78 / 2.92 / 3.11 (2.33), peak 4.24 / 4.28 / 4.34 (4.32), 16 h 0.99 / 1.03 / 1.10 (1.10); gauge rms 4–14 h 0.24 / 0.33 / 0.46, −3–24 h **0.21** / 0.25 / 0.33; marks lin rms 0.342 / 0.339 / 0.336. About 0.15 m at 9.6 h per 10% blockage: removing the 0.45 m overshoot would need ~10% blockage and drop the peak to ~4.0. Blockage alone cannot fix the 9.6 h hump; it is too much water in the 8–10 h window.
