@@ -5205,6 +5205,23 @@ double core_compute_fluxes_subgrid(struct domain *D, int substep_count,
 // dt. Inflow through a boundary edge is not limited. Pressure and bed source
 // (cell_pres) are forces, not transport, and are not scaled. Rewrites the
 // explicit updates. Returns the number of cells limited.
+//
+// A slot whose mass flux is zero up to round-off (|F0| <= 1e-12 times the
+// largest |F0| of the cell or of its neighbour, the same bound on both sides)
+// is neither an outflow nor an inflow: it is left out of O_k and weighted 1 on
+// both sides. Its momentum flux can still be large (a wall's pressure), and
+// before this, the sign of the rounding of F0 picked phi_k or phi_neighbour
+// for it: F0 was exactly 0 on the host and -3.5e-15 on the GPU at one planar
+// wall, a 9% jump in that cell's momentum update (2026-12-15).
+#pragma omp declare target
+static inline double subgrid_mass_flux_scale(const double * restrict slot_flux, anuga_int k) {
+    double s = 0.0;
+    for (int i = 0; i < 3; i++) s = fmax(s, fabs(slot_flux[3 * (3 * k + i)]));
+    return s;
+}
+#pragma omp end declare target
+#define SUBGRID_DRAIN_ZERO_REL 1.0e-12
+
 anuga_int core_subgrid_drain_limit(struct domain *D, double dt,
                                    const double * restrict slot_flux,
                                    const double * restrict cell_pres,
@@ -5226,7 +5243,14 @@ anuga_int core_subgrid_drain_limit(struct domain *D, double dt,
     #endif
     for (anuga_int k = 0; k < n; k++) {
         double out = 0.0;
-        for (int i = 0; i < 3; i++) out += fmax(-slot_flux[3 * (3 * k + i)], 0.0);
+        const double scale_k = subgrid_mass_flux_scale(slot_flux, k);
+        for (int i = 0; i < 3; i++) {
+            const anuga_int ki = 3 * k + i;
+            const anuga_int nb = neighbours[ki];
+            const double scale = (nb >= 0) ? fmax(scale_k, subgrid_mass_flux_scale(slot_flux, nb)) : scale_k;
+            const double f0 = slot_flux[3 * ki];
+            if (f0 < -SUBGRID_DRAIN_ZERO_REL * scale) out -= f0;
+        }
         double vol = fmax(stage_cv[k] - bed_cv[k], 0.0) * areas[k];
         double p = 1.0;
         if (dt * out > vol) {
@@ -5243,12 +5267,16 @@ anuga_int core_subgrid_drain_limit(struct domain *D, double dt,
     #endif
     for (anuga_int k = 0; k < n; k++) {
         double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+        const double scale_k = subgrid_mass_flux_scale(slot_flux, k);
         for (int i = 0; i < 3; i++) {
             anuga_int ki = 3 * k + i;
             const double f0 = slot_flux[3 * ki];
             anuga_int nb = neighbours[ki];
+            const double tol = SUBGRID_DRAIN_ZERO_REL *
+                ((nb >= 0) ? fmax(scale_k, subgrid_mass_flux_scale(slot_flux, nb)) : scale_k);
             double w;
-            if (f0 < 0.0) w = phi[k];                   // outflow: this cell donates
+            if (fabs(f0) <= tol) w = 1.0;               // no mass crosses: not limited
+            else if (f0 < 0.0) w = phi[k];              // outflow: this cell donates
             else w = (nb >= 0) ? phi[nb] : 1.0;         // inflow: neighbour donates
             s0 += w * f0;
             s1 += w * slot_flux[3 * ki + 1];
