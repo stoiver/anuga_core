@@ -54,6 +54,32 @@ def normal_depth(Q, floor, side, s0, n):
     return 0.5 * (lo + hi)
 
 
+def profile_functions(args):
+    """The section across the valley (bed above the thalweg) and Manning's n, as functions of x."""
+    xc = args.xc
+    if args.profile == "trap":
+        return (lambda x: args.side * np.maximum(np.abs(x - xc) - 0.5 * args.floor, 0.0), lambda x: args.manning + 0.0 * x)
+    a = 0.5 * args.floor; b = a + args.bank_w; c = b + args.fp_width
+    D, fs, sd = args.chan_depth, args.fp_slope, args.side
+    def cross(x):
+        r = np.abs(x - xc)
+        return np.where(r < a, 0.0, np.where(r < b, D * (r - a) / args.bank_w, np.where(r < c, D + fs * (r - b), D + fs * args.fp_width + sd * (r - c))))
+    return cross, (lambda x: np.where(np.abs(x - xc) < b, args.n_chan, args.n_fp))
+
+
+def normal_depth_profile(Q, cross, nfun, s0):
+    """Uniform flow on any section, depth by depth across it (no lateral exchange): the depth at the thalweg."""
+    xs = np.arange(0.005, W, 0.01); zc, nc = cross(xs), nfun(xs)
+    lo, hi = 0.0, 20.0
+    for _ in range(80):
+        h = 0.5 * (lo + hi)
+        if np.sqrt(s0) * (np.maximum(h - zc, 0.0) ** (5 / 3) / nc).sum() * 0.01 < Q:
+            lo = h
+        else:
+            hi = h
+    return 0.5 * (lo + hi)
+
+
 def steps_fn(values, hold):
     v = [float(u) for u in values]
     return lambda t: v[min(int(t // hold), len(v) - 1)]
@@ -80,6 +106,10 @@ def build_mesh(args):
     if args.mesh == "rows":
         return SS.row_domain(args.row, None, args.dx)
     if args.mesh == "free":
+        if args.dam > 0.0:                                               # 2026-12-15: a breakline along the embankment's crest, as the Towradgi crest lines
+            area = 1.0001 * 0.5 * args.row * (args.dx or 2.0 * args.row)
+            poly = [[0.0, 0.0], [W, 0.0], [W, 55.0], [W, LY], [0.0, LY], [0.0, 55.0]]
+            return anuga.create_domain_from_regions(poly, {"outlet": [0], "wall": [1, 2, 3, 4, 5]}, maximum_triangle_area=area, breaklines=[[[0.0, 55.0], [W, 55.0]]])
         return SS.tilted_domain(args.row, 0.0, args.dx, True)
     assert args.mesh.startswith("tilt"), args.mesh
     return SS.tilted_domain(args.row, float(args.mesh[4:]), args.dx)
@@ -115,7 +145,7 @@ def mesh_report(domain, args, bed, out):
     return rep
 
 
-def fall_samples(domain, bed, args, finder):
+def fall_samples(domain, bed, args, finder, manning=None):
     """Storage samples with the stream's fall inside each cell taken out, by stream_fall.stream_fall on a raster
     of the bed (the Towradgi recipe: tow_subgrid.py), then the lip clamp of that script. Returns zsub, nsub and
     the largest fall taken out of each cell."""
@@ -188,9 +218,16 @@ def fall_samples(domain, bed, args, finder):
     z = bed(x, y)
     d = fall[np.clip((y / pix).astype(int), 0, len(ys) - 1), np.clip((x / pix).astype(int), 0, len(xs) - 1)]
     group = lambda a: np.sort(a, axis=1).reshape(n, m, over).mean(axis=2)
-    nsub = np.full((n, m), args.manning)
+    if manning is None:
+        manning = lambda x, y: args.manning + 0.0 * np.asarray(x, float)
+    nn_ = manning(x, y)
+    def group_n(zkey):
+        """1/n averaged in the same groups as the sorted bed (as ditch_plane.cell_samples)"""
+        o_ = np.argsort(zkey, axis=1)
+        return 1.0 / (1.0 / np.take_along_axis(nn_, o_, 1)).reshape(n, m, over).mean(axis=2)
+    nsub = group_n(z - d)
     tab0 = SubgridTables(group(z - d), domain.areas, nsub)
-    ez0, _ = edge_subface_beds(domain, tab0, args.edge_nsub, bed, ds=0.1, manning=lambda x, y: args.manning + 0.0 * np.asarray(x, float))
+    ez0, _ = edge_subface_beds(domain, tab0, args.edge_nsub, bed, ds=0.1, manning=manning)
     lip = ez0.reshape(n, -1).min(axis=1)
     zlow = np.where(d > 0, np.maximum(z - d, np.minimum(lip[:, None], z)), z - d)
     levelled = args.fall_floor is not None and args.fall_exit > 0.0
@@ -206,7 +243,7 @@ def fall_samples(domain, bed, args, finder):
         return zp - np.where(dp > 0, np.maximum(zp - dp, np.minimum(lip[cells], zp)), zp - dp)
     point_fall.wide, point_fall.zraw, point_fall.zlow, point_fall.over = wide, z, zlow, over
     point_fall.exitz, point_fall.lowz = exitz, lowz
-    return group(zlow), nsub, (z - zlow).max(axis=1), point_fall
+    return group(zlow), group_n(zlow), (z - zlow).max(axis=1), point_fall
 
 
 def main():
@@ -223,6 +260,15 @@ def main():
     ap.add_argument("--fall-floor", type=float, default=None, help="subfall (experiment, 2026-12-09): every cell whose lowest ground is within this height (m) of the stream beside it "
                     "takes the stream's fall abeam (default: only what drains into the stream inside the cell)")
     ap.add_argument("--side", type=float, default=0.2)
+    ap.add_argument("--profile", choices=["trap", "compound"], default="trap", help="trap: the level floor between side slopes (the default); compound (2026-12-15, Towradgi Branch 5): "
+                    "a channel --floor wide, --chan-depth deep with banks --bank-w wide, Manning --n-chan; then a floodplain --fp-width wide rising at --fp-slope, Manning --n-fp; then the valley side at --side")
+    ap.add_argument("--chan-depth", type=float, default=0.4)
+    ap.add_argument("--dam", type=float, default=0.0, help="an embankment this high across the valley at y 50-60 m (2026-12-15): a pool held by its crest")
+    ap.add_argument("--bank-w", type=float, default=1.0)
+    ap.add_argument("--fp-width", type=float, default=35.0)
+    ap.add_argument("--fp-slope", type=float, default=0.04)
+    ap.add_argument("--n-chan", type=float, default=0.03)
+    ap.add_argument("--n-fp", type=float, default=0.15)
     ap.add_argument("--s0", type=float, default=0.02)
     ap.add_argument("--manning", type=float, default=0.04)
     ap.add_argument("--xc", type=float, default=60.0, help="x of the thalweg")
@@ -246,7 +292,7 @@ def main():
     ap.add_argument("--design-depth", type=float, default=0.3, help="mixed: the design depth h_d of the switch rule (mixed_rule.py), m")
     ap.add_argument("--mix-fall", type=float, default=0.5, help="mixed: a cell is standard when the fall of its plane across it is at least this x h_d ...")
     ap.add_argument("--mix-rough", type=float, default=0.1, help="mixed: ... and its ground leaves that plane by no more than this x h_d")
-    ap.add_argument("--plane", choices=["fit", "stream"], default="fit", help="planar: every cell planar on the plane fitted to its bed (fit), or (experiment, 2026-12-09) only the cells that hold the stream, on a plane along the thalweg at the stream's slope, the rest one level a cell (stream)")
+    ap.add_argument("--plane", choices=["fit", "stream", "valley"], default="fit", help="planar: every cell planar on the plane fitted to its bed (fit), or (experiment, 2026-12-09) only the cells that hold the stream, on a plane along the thalweg at the stream's slope, the rest one level a cell (stream)")
     ap.add_argument("--ditch-slope", type=int, default=0)
     ap.add_argument("--var-tilt", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--order", type=int, default=2, choices=[1, 2], help="std: 1 for first order (betas zero)")
@@ -266,11 +312,18 @@ def main():
     import anuga
     floor, side, s0, xc = args.floor, args.side, args.s0, args.xc
 
+    cross, nfun = profile_functions(args)
+
     def bed(x, y):
-        return s0 * np.asarray(y, float) + side * np.maximum(np.abs(np.asarray(x, float) - xc) - 0.5 * floor, 0.0)
+        y = np.asarray(y, float)
+        z = s0 * y + cross(np.asarray(x, float))
+        if args.dam > 0.0:                                               # 2026-12-15: an embankment across the valley, crest at y = DAM_Y, 10 m wide at its foot
+            z = z + args.dam * np.maximum(0.0, 1.0 - np.abs(y - 55.0) / 5.0)
+        return z
 
     def manning(x, y):
-        return args.manning + 0.0 * np.asarray(x, float) + 0.0 * np.asarray(y, float)
+        return nfun(np.asarray(x, float)) + 0.0 * np.asarray(y, float)
+    ndepth = lambda q: normal_depth_profile(q, cross, nfun, s0) if args.profile == "compound" else normal_depth(q, floor, side, s0, args.manning)
 
     nstep = max(len(args.q), len(args.rain))
     qs = list(args.q) + [args.q[-1]] * (nstep - len(args.q))
@@ -319,7 +372,7 @@ def main():
         if args.order == 1:
             domain.set_betas(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         domain.set_quantity("elevation", bed(x, y), location="centroids")
-        domain.set_quantity("friction", args.manning, location="centroids")
+        domain.set_quantity("friction", manning(x, y), location="centroids")
         domain.set_quantity("stage", Qn["elevation"].centroid_values.copy() if args.still is None else np.maximum(Qn["elevation"].centroid_values, args.still), location="centroids")
     else:
         from ditch_plane import cell_samples
@@ -328,19 +381,29 @@ def main():
         domain.set_quantity("friction", args.manning, location="centroids")
         t0 = time.time()
         if args.solver == "planar":
+            import os
             import mixed_cells
             from valley_mixed import identity_tensor
+            mixed_cells.TILT_OVER = int(os.environ.get("TILT_OVER", "0"))   # 2026-12-15: storage samples a cell = samples x this (0: x 64)
+            info.update(tilt_over=mixed_cells.TILT_OVER)
             mixed_cells.DITCH_SLOPE = args.ditch_slope
             vt = bool(args.var_tilt)
             pl = np.ones(n, bool)
             if args.plane == "fit":
                 plane_c, plane = mixed_cells.fit_planes(nodes, tris, bed)
                 zsub, nsub = mixed_cells.planar_samples(nodes, tris, bed, manning, args.samples, plane)
+            elif args.plane == "valley":
+                # 2026-12-15: every cell planar on a plane that falls down the valley only (the stream's own slope and direction;
+                # on a DEM: those of the nearest stream), through the cell's fitted ground at its centroid. Its surface then lies
+                # level across the valley, as the water's does, where the fitted plane tilts it up the floodplain and the sides.
+                plane_c, _ = mixed_cells.fit_planes(nodes, tris, bed)
+                plane = np.tile([0.0, s0], (n, 1))
+                zsub, nsub = mixed_cells.planar_samples(nodes, tris, bed, manning, args.samples, plane)
             else:
                 # the stream cells: those the stream fall finds (stream_fall.py). Their plane runs along the thalweg at
                 # the stream's slope, through the floor under the centroid. Here the direction and the slope are the
                 # valley's own; on a DEM they would come from the stream's pixels in the cell.
-                _, _, cut, _ = fall_samples(domain, bed, args, finder)
+                _, _, cut, _ = fall_samples(domain, bed, args, finder, manning)
                 pl = cut > 0.01
                 plane_c, plane = np.where(pl, s0 * y, 0.0), np.where(pl[:, None], [0.0, s0], 0.0)
                 zsub, nsub = cell_samples(nodes, tris, bed, manning, args.samples)
@@ -358,7 +421,7 @@ def main():
             info.update(plane_slope_pct=[float(v) for v in np.percentile(sp, [5, 50, 95])])
         else:
             if args.solver in ("subfall", "mixed"):
-                zsub, nsub, cut, point_fall = fall_samples(domain, bed, args, finder)
+                zsub, nsub, cut, point_fall = fall_samples(domain, bed, args, finder, manning)
                 info.update(fall_floor_cells=int(point_fall.wide.sum()))
                 info.update(fall_cells=int((cut > 0.01).sum()), fall_max=float(cut.max()), fall_median=float(np.median(cut[cut > 0.01])) if (cut > 0.01).any() else 0.0)
                 print(f"==> stream fall: taken out of {info['fall_cells']} cells, median {info['fall_median']:.3f} m, largest {info['fall_max']:.3f} m", flush=True)
@@ -452,6 +515,10 @@ def main():
     def cross_levels():
         """mean over the reach, at each offset across: level less the floor's level there where the point is wet, and the wet share"""
         lev = w[gc] + gfall * (pool.applied[gc] if pool is not None else 1.0)
+        if args.solver == "planar":                                      # 2026-12-15: the planar cell's own tilted surface, as level_points (was its centroid level)
+            ac = tables.alpha if vt else np.ones(n)
+            gp = np.column_stack([gx.ravel(), gy.ravel()])
+            lev = w[gc] + ac[gc] * np.einsum("kj,kj->k", plane[gc], gp - cen[gc])
         if args.solver == "mixed":
             lev = np.where(standard[gc], (Qn["stage"].edge_values[gc] * gbw).sum(axis=1), lev)
         wet = ((w - z)[gc] > 1.0e-3) & (lev > gbed + 1.0e-3)
@@ -463,13 +530,15 @@ def main():
     aup = np.array([area[m].sum() for m in up])
     tup = np.array([1.0 if (y[top] > s).all() else float(area[top][y[top] > s].sum() / atop) for s in SECTIONS])
     print(f"==> {name}: {n:,} cells, mode {mode}; inflow into {len(top)} cells ({atop:.0f} m2); steps of {args.hold:g} s: Q {qs} m3/s, rain {rains} mm/h; "
-          f"normal depth on the floor {[round(normal_depth(q, floor, side, s0, args.manning), 3) for q in qs]} m", flush=True)
+          f"normal depth on the floor {[round(ndepth(q), 3) for q in qs]} m", flush=True)
 
     times, vols, vtot, dts, profiles, steady, dtw = [], [], [], [], [], [], []
     rad = np.asarray(domain.radii)
     wall0, nsteps = time.time(), 0
     for t in domain.evolve(yieldstep=args.yieldstep, finaltime=nstep * args.hold):
         nsteps += domain.number_of_steps
+        if mode == "unified" and args.solver == "planar" and vt:
+            mix.gpu_sync()                                   # 2026-12-15: alpha from the device (core_planar.c)
         if not (np.isfinite(w).all() and np.isfinite(xm).all()):
             print(f"==> STOPPED: not finite at t = {t:g} s", flush=True)
             break
@@ -489,7 +558,7 @@ def main():
                                  mom_reach=float((-ym * area)[reach].sum())))
             dv = (vols[-1][-1] - vols[-7][-1]) / (times[-1] - times[-7]) if len(times) > 7 else np.nan
             qtot = qs[k - 1] + rains[k - 1] / 3.6e6 * W * LY
-            steady.append(float(1.0 - dv / qtot))
+            steady.append(float(1.0 - dv / qtot) if qtot > 0.0 else float("nan"))
             if args.state:
                 extra = {}
                 if sub:
@@ -525,7 +594,7 @@ def main():
              level_cells=w.copy(), bed_cells=z.copy(), cen=cen, alpha=(tables.alpha.copy() if vt else np.zeros(0)), sf_alpha=(frame.alpha.copy() if frame is not None else np.zeros(0)),
              sf_alpha_mean=(frame.alpha_sum / max(frame.calls, 1) if frame is not None else np.zeros(0)), sf_stream=(frame.stream if frame is not None else np.zeros(0, bool)))
     summary = dict(name=name, args={k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}, mesh=rep, mode=mode, q=qs, rain=rains,
-                   normal_depth=[normal_depth(q, floor, side, s0, args.manning) for q in qs], steady=steady,
+                   normal_depth=[ndepth(q) for q in qs], steady=steady,
                    volume_reach=[p["volume_reach"] for p in profiles], mom_reach=[p["mom_reach"] for p in profiles],
                    steps=int(nsteps), wall_s=wall, dt_min=float(np.min(dts[1:])) if len(dts) > 1 else None, **info)
     (outdir / "summary.json").write_text(json.dumps(summary, indent=1))

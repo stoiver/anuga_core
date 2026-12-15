@@ -11,6 +11,7 @@
 #include <omp.h>
 #include "gpu_domain.h"
 #include "core_kernels.h"
+#include "core_planar.h"
 
 int gpu_subgrid_init(struct gpu_domain *GD, anuga_int nsub, anuga_int m,
                      double *sub_z, double *sub_invn,
@@ -103,6 +104,12 @@ int gpu_subgrid_init(struct gpu_domain *GD, anuga_int nsub, anuga_int m,
 double gpu_subgrid_storage_update(struct gpu_domain *GD, double max_step) {
     struct gpu_subgrid *S = GD->subgrid;
     if (S == NULL) return max_step;
+    if (S->planar != NULL) {
+        S->cap = core_planar_storage_update(&GD->D, S->planar, S->m, S->tz, S->tV, S->tS, S->tinvn, S->n_base,
+                                            S->cell_neff, S->cfl, S->cap_exponent, S->cap_min_depth,
+                                            S->cap_min_fraction, max_step, S->fr_cap);
+        return S->cap;
+    }
     S->cap = core_subgrid_storage_update(&GD->D, S->m, S->tz, S->tV, S->tS, S->tinvn,
                                          S->n_base, S->cell_neff, S->cfl, S->cap_exponent,
                                          S->cap_min_depth, S->cap_min_fraction, max_step,
@@ -186,9 +193,89 @@ void gpu_subgrid_sync_ponds(struct gpu_domain *GD) {
     #pragma omp target update from(V[0:npd])
 }
 
+#define PLANAR_ARRAYS(X) \
+    X(double, plane, 2 * n) X(double, plane_c, n) X(double, shat, 2 * n) X(double, s0, n) \
+    X(double, Mls, 6 * n) X(double, Ma, 6 * n) X(double, dxe, 6 * n) X(double, evec, 6 * n) X(double, rise, 3 * n) \
+    X(double, edge_low, 3 * n) X(double, edge_ap, 3 * n) \
+    X(double, rz_true, 3 * n * nsub) X(double, up, 3 * n * nsub) X(double, row_w, 3 * n * nsub) \
+    X(double, s0s, npl * M) X(double, S0, npl * (M + 1)) X(double, in0, npl * M) \
+    X(double, s1, npl * M) X(double, S1, npl * (M + 1)) X(double, R1, npl * (M + 1)) X(double, in1, npl * M) \
+    X(double, pr0p, npl) X(double, pinmax, npl) X(double, s1lo, npl) \
+    X(double, bc, npl * nbmax) X(double, bw, npl * nbmax) X(double, bv, npl * nbmax) \
+    X(double, alpha, n) X(double, alpha_next, n) X(double, mwr, n) X(double, zmin_now, n) X(double, kc, n) \
+    X(double, frac, n) X(double, w, n) X(double, tfull, 5 * n)
+#define PLANAR_SCRATCH(X) \
+    X(double, wl, n) X(double, depth, n) X(double, grad, 2 * n) X(double, zeta_ev, 3 * n) \
+    X(double, tilt_w, 3 * n) X(double, tilt_z, 3 * n)
+
+
+// Planar cells: P's arrays (Python's) go to the device; the state too, from the host's values now. The
+// configuration needs the draining limiter and the conveyance split (their scratch and cell_neff).
+int gpu_subgrid_set_planar(struct gpu_domain *GD, const struct planar_cells *Pin) {
+    struct gpu_subgrid *S = GD->subgrid;
+    if (S == NULL || S->planar != NULL || S->slot_flux == NULL || S->cell_neff == NULL || S->sub_invn == NULL) {
+        gpu_set_error(GD, "gpu_subgrid_set_planar: needs gpu_subgrid_init first, once, with the draining limiter and the conveyance split");
+        return -1;
+    }
+    struct planar_cells *P = (struct planar_cells *) malloc(sizeof(struct planar_cells));
+    if (P == NULL) { gpu_set_error(GD, "gpu_subgrid_set_planar: out of memory"); return -1; }
+    *P = *Pin;
+    const anuga_int n = P->n, nsub = P->nsub, M = P->M, npl = P->npl > 0 ? P->npl : 0, nbmax = P->nbmax;
+    (void) npl; (void) M; (void) nbmax;
+#define PLANAR_ALLOC(t, f, len) P->f = (t *) calloc((size_t) (len) > 0 ? (size_t) (len) : 1, sizeof(t)); if (P->f == NULL) { gpu_set_error(GD, "gpu_subgrid_set_planar: out of memory"); return -1; }
+    PLANAR_SCRATCH(PLANAR_ALLOC)
+#undef PLANAR_ALLOC
+#define PLANAR_MAP(t, f, len) { t *a_ = P->f; const anuga_int l_ = (len); _Pragma("omp target enter data map(to: a_[0:l_])") }
+    PLANAR_ARRAYS(PLANAR_MAP)
+    PLANAR_SCRATCH(PLANAR_MAP)
+#undef PLANAR_MAP
+    {
+        unsigned char *pl = P->planar, *fl = P->flat;
+        anuga_int *ip = P->ipl, *bs = P->bstart, *nb = P->nbin;
+        const anuga_int lb = npl * (nbmax + 1);
+        #pragma omp target enter data map(to: pl[0:n], fl[0:3*n], ip[0:n], bs[0:lb], nb[0:npl])
+    }
+    // the friction and the split's n that the host set with the initial level
+    double *friction_cv = GD->D.friction_centroid_values, *cn = S->cell_neff;
+    #pragma omp target update to(friction_cv[0:n], cn[0:n])
+    S->planar = P;
+    return 0;
+}
+
+// The state back to Python's arrays (diagnostics, checkpoints).
+void gpu_subgrid_sync_planar(struct gpu_domain *GD) {
+    struct gpu_subgrid *S = GD->subgrid;
+    if (S == NULL || S->planar == NULL) return;
+    struct planar_cells *P = S->planar;
+    const anuga_int n = P->n;
+    double *al = P->alpha, *an = P->alpha_next, *mw = P->mwr, *zm = P->zmin_now, *kc = P->kc, *fr = P->frac, *w = P->w, *tf = P->tfull;
+    double *gr = P->grad, *dp = P->depth;
+    #pragma omp target update from(al[0:n], an[0:n], mw[0:n], zm[0:n], kc[0:n], fr[0:n], w[0:n], tf[0:5*n], gr[0:2*n], dp[0:n])
+}
+
+static void gpu_subgrid_free_planar(struct planar_cells *P) {
+    const anuga_int n = P->n, nsub = P->nsub, M = P->M, npl = P->npl > 0 ? P->npl : 0, nbmax = P->nbmax;
+    (void) npl; (void) M; (void) nbmax; (void) nsub;
+#define PLANAR_UNMAP(t, f, len) { t *a_ = P->f; const anuga_int l_ = (len); _Pragma("omp target exit data map(delete: a_[0:l_])") }
+    PLANAR_ARRAYS(PLANAR_UNMAP)
+    PLANAR_SCRATCH(PLANAR_UNMAP)
+#undef PLANAR_UNMAP
+    {
+        unsigned char *pl = P->planar, *fl = P->flat;
+        anuga_int *ip = P->ipl, *bs = P->bstart, *nb = P->nbin;
+        const anuga_int lb = npl * (nbmax + 1);
+        #pragma omp target exit data map(delete: pl[0:n], fl[0:3*n], ip[0:n], bs[0:lb], nb[0:npl])
+    }
+#define PLANAR_FREE(t, f, len) free(P->f);
+    PLANAR_SCRATCH(PLANAR_FREE)
+#undef PLANAR_FREE
+    free(P);
+}
+
 void gpu_subgrid_finalize(struct gpu_domain *GD) {
     struct gpu_subgrid *S = GD->subgrid;
     if (S == NULL) return;
+    if (S->planar != NULL) { gpu_subgrid_free_planar(S->planar); S->planar = NULL; }
     anuga_int n = GD->D.number_of_elements;
     anuga_int nsub = S->nsub, m = S->m;
     double *sub_z = S->sub_z, *tz = S->tz, *tV = S->tV, *tS = S->tS, *tinvn = S->tinvn, *n_base = S->n_base;

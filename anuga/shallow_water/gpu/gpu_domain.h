@@ -602,6 +602,7 @@ struct gpu_subgrid {
     int tensor_form;           // 0 gradient, 1 flow (scalar, along the discharge); 2, 3 the whole tensor
     double *tfull;             // (n, 4) transverse unit vector and the two friction rates (forms 2, 3), or NULL
     struct subgrid_ponds *ponds;   // the pond store (core_kernels.h), or NULL
+    struct planar_cells *planar;   // planar cells with variable tilt (core_planar.h), or NULL
 };
 
 // ============================================================================
@@ -954,6 +955,9 @@ int  gpu_subgrid_set_ponds(struct gpu_domain *GD, const struct subgrid_ponds *po
 double gpu_subgrid_pond_exchange(struct gpu_domain *GD, double dt);
 void gpu_subgrid_sync_ponds(struct gpu_domain *GD);
 void gpu_subgrid_finalize(struct gpu_domain *GD);
+// Planar cells (#508, core_planar.h): P's arrays belong to Python; the scratch is allocated here. P is copied.
+int  gpu_subgrid_set_planar(struct gpu_domain *GD, const struct planar_cells *P);
+void gpu_subgrid_sync_planar(struct gpu_domain *GD);
 
 // Record an error message on the domain (printf-style) and echo it to stderr.
 // Functions that return an error code call this first so the Cython layer can

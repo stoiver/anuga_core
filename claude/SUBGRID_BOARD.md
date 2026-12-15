@@ -406,3 +406,142 @@ None. The GPU is idle.
 **subJ_best queued (2026-12-14 15:52, tmux `subbest`).** Subgrid on the best standard settings: `tow_subgrid.py` (backup `tow_subgrid_before_toml.py`) gains `--toml` (forcing, structures, boundaries from a stdcase TOML; culverts with TOML `invert_elevations` keep them, so the 0.70 m Pioneer sill survives `--inverts baseline`) and `--wetstart` (volume-matched: each 1 m pixel takes its nearest standard centroid's stage, the water above the 1 m bed summed by owner cell fills that cell's ponds first, the rest goes into its tables; 120 ML in both). Run: `--inverts baseline --stream-fall 0.2 --toml stdcase/std_sfx4lc8_il0clw5_pi40_spring_sill.toml --wetstart spring/wetstart_sill070.npy --start -12 --hours 24`. The smoke test shows a short surge at the gauge (0.60 → 1.30 m within 4 min, back to 0.96 by 30 min) from std lake water the coarse cells cannot hold the same way; it drains in the 12 h warm-up. `plot_subbest.py` → `subbest_gauge.png`; marks by `score_all.py`.
 
 **subJ_best result (2026-12-14 16:21).** Evolve 1,732 s for 36 h (12 h warm-up), against std pi40 2,746 s. Gauge settled by −2 h (0.73). Gauge rms −3–24 h: subJ_best **0.20**, std 0.21, old subJ_rep 0.31; 4–14 h 0.27 / 0.24 / 0.34; peak 4.20 / 4.24 / 4.08 (4.32). subJ_best is higher than std in 1–3 h (0.85, 1.22 vs 0.72, 0.90) and lower at 13 h (1.71 vs 2.00). **Marks unchanged by the forcing:** subJ_best −0.425 / rms 0.578 (11 dry), subJ_rep −0.406 / 0.569, std pi40 −0.083 / 0.361. The subgrid's ~0.35 m low bias at the marks is the model, not the forcing: deep marks (≥ 0.5 m) −0.48 against std −0.20; shallow −0.33 against +0.12.
+
+**Where subJ_best's mark bias comes from (2026-12-14, `mark_diag.py`, `level_map.py` → `level_map.png`).** Against std pi40 (same forcing):
+- At the marks the mean difference is −0.34 m, and almost all of it (−0.33) is the cell's peak level against the std peak surface averaged over the cell; the std surface at the mark sits only +0.01 above its cell average, so the reading point inside the cell is not the issue. Dry marks −0.69 (level −0.49, within-cell +0.20); slope > 0.05 −0.47, flatter −0.22; corr(diff, std surface relief across the cell) −0.58.
+- Over all 6,634 std-flooded subgrid cells: −0.42 mean, growing with depth (−0.13 at 0.1–0.3 m to −0.69 above 2 m) and upstream (x < 306,000 −0.7; 306,000–306,800 −0.46; below Pioneer −0.08). Not concentrated at culverts (−0.24 within 30 m of an exchange line, −0.63 beyond 250 m), so not embankments leaking; the map shows it along the upstream channels. Stream fall adds back only 0.02.
+- Split: a flat level holding the std volume in each cell sits −0.12 below the std surface (one-level geometry); the other −0.30 is less water: at peak the subgrid cells hold 0.76 of the std volume (0.60–0.65 upstream of x 306,800, 0.90–0.94 below Pioneer). The gauge (same discharge) matches, so the same flow passes the upstream channels shallower: subgrid channel conveyance too high there, or std's too low (lateral flux diffusion costs std ~17% conveyance in narrow channels). The marks favour std.
+std_x4_best (best settings on the coarse standard mesh) running 16:32.
+
+**std_x4_best (2026-12-14 16:56)**: best settings on the coarse standard mesh (no STD_MESH). Evolve 1,422 s for 36 h (sfx4lc8 2,746, subJ_best 1,732). Marks lin −0.088 / rms **0.309** (sfx4lc8 0.342; cell 0.340 vs 0.361). Gauge high through the storm: 4.3 h 2.07, 7 h 2.30, 9.6 h 3.04, 13 h 2.44, 20 h 1.97 (sfx4lc8 1.76 / 1.95 / 2.78 / 2.00 / 1.65); rms −3–24 h 0.35 (0.21); pre-storm 0.66 (gauge cell bed 0.49, wet start interpolated onto the coarser mesh). The coarse lower creek is what lc8 refined: x4 is fine for the marks, not for the gauge. `plot_x4best.py` → `x4best_gauge.png`.
+
+**subJ_best_nt (tensor off, 2026-12-14 18:11)**: evolve 1,713 s. Marks −0.463 / rms 0.612 (13 dry) against subJ_best −0.425 / 0.578; gauge rms −3–24 h 0.20, 9.6 h 2.61, 13 h 1.63 (lower than with the tensor). Cell-level deficit against std −0.446 (was −0.418), same depth and upstream pattern. **The tensor is not the cause**: it holds water back slightly; the excess upstream conveyance is in the base scheme.
+
+**What the deficit follows (2026-12-14 evening, `level_map2.py`, existing output, like with like: subJ against the same-era `*_enq` runs)**: subJ cell level minus the std surface averaged over the cell's wet pixels: against std_x4 / x2 / x0p5 / zone1 the mean is about −0.45 / −0.39 / −0.34 / −0.35. A finer reference takes off only about 0.1. What it follows is **the std surface's fall across the subgrid cell** (plane fit over the wet pixels × √area): against x0p5, d = −0.06 − 0.49 × fall (corr −0.80, 6,728 cells); by fall 0–0.1 / 0.1–0.3 / 0.3–0.6 / 0.6–1.2 / >1.2 m: −0.08 / −0.15 / −0.26 / −0.47 / −1.20. By surface slope: under 0.003 −0.07, over 0.03 −0.72. The same law with or without a stream-fall table (−0.44 / −0.51 per m), and strongest off the creek (creek-bank share < 0.05: −0.42 mean, −0.51 per m). This is the bench's one-level law (steep valley: −0.48 of the fall across a cell), i.e. the slope staircase, not channel conveyance. Marks: the 28 in cells with fall under 0.3 m read −0.14 against x0p5; the 12 over 0.6 m read −0.61 (marks 31, 19, 18 at falls of 3.5, 2.2, 1.6 m read −1.3, −2.1, −1.1). My earlier "side-by-side conveyance" reading was wrong.
+
+**Target from here (Stephen, 2026-12-14)**: the subgrid run should match a high-precision standard run on the agreed setup, scored model to model at the 48 marks and on the Pioneer Rd gauge curve. Reference `std_x0p5z1_best`: `zone_mesh.py x0p5z1 1 0.5` (x0p5 resolutions, main creek 4.6–5.6 km at 1 m², 563,850 cells, no angle under 28°, smallest 0.33 m²), the agreed toml, started 19:43 on the GPU. Scoring: `ref_compare.py REF RUN...`. Checked with the 89k run as stand-in reference: std_x4_best −0.02 / rms 0.18, subJ_best −0.34 / 0.49 (11 dry), gauge rms 0.19 / 0.20.
+
+**Reference finished (std_x0p5z1_best, 2026-12-15 04:16)**: evolve 30,741 s (8.5 h), steps about 0.032 s throughout. Against surveyed: marks −0.209 / rms 0.398 (1 dry), gauge peak 4.26 at 11.10 h, 3.3 m at 10.66 h, gauge rms against recorded 0.157 (best of any run). `ref_compare_std_x0p5z1_best.txt`. Against the reference (marks mean / rms, within 0.1, dry; gauge rms):
+
+| run | marks − ref | within 0.1 | dry | gauge rms |
+|---|---|---|---|---|
+| std 89k (agreed best) | +0.126 / 0.254 | 22 | 2 | 0.170 |
+| std_x4_best | +0.105 / 0.226 | 24 | 2 | 0.343 |
+| subJ_best | −0.216 / 0.386 | 15 | 11 | 0.138 |
+| subJ_best_nt | −0.254 / 0.420 | 13 | 13 | 0.133 |
+
+- The coarse standard meshes sit 0.1 m above the converged run: part of their better fit to the surveyed marks was mesh error.
+- subJ_best: lower creek marks 0–7 within −0.04 to −0.11; the gauge is the closest of all runs. The misses are upstream: marks 18, 19 (−1.47, −1.01), 35–39 and 41–46 (−0.35 to −0.73). At the marks the fall law is weaker than over all cells (corr −0.30): fall under 0.3 m −0.16 / 0.26, over 0.6 m −0.40 / 0.63.
+
+**Upstream misses traced (2026-12-15, `upstream_misses.py`, `miss_maps.py` → `miss_map_collins.png`, `miss_map_brooker.png`; `compare_structures.py` now takes `BASE_RUN`)**:
+- Against the reference the deficit map of subJ_best is the same as against x0p5: −0.34 mean, −0.07 where the surface slope is under 0.003, −0.71 over 0.03.
+- **Brooker St (marks 18, 19; −1.47, −1.01)**: both marks sit in subgrid cells (236 and 130 m2) that span the culvert's outlet drop; the reference surface runs from 22.9 to 25.2 m inside the one cell (fall 1.6 and 2.3 m). The culvert's flow is the same (2.5 against 2.5 m3/s); one level cannot hold that drop. Mesh: the outlet needs small or ordinary cells.
+- **Branch 5 creek (marks 35–39, 41–46; −0.35 to −0.73)**: the deficit runs continuously along the creek corridor above and below Collins St (map); the cells hold 0.2–0.45 of the reference's water. At some marks the reference surface over the cell is nearly flat (36: 0.01 m, 41: 0.17, 43: 0.18) yet the cell level is 0.4 low: the low level propagates up the creek as backwater from the steep cells. Collins St culvert passes 1.8 against 6.4 m3/s (head across it 0.35 against 0.79 m: tailwater +0.40, headwater −0.17); Branch 5 N Distributor 5.9 against 0.8.
+- **Friction averaging ruled out**: d = −0.062 − 0.476 × fall + 0.013 × log(n arithmetic / n harmonic) over 6,699 cells; at fall under 0.3 m the deficit is −0.08 to −0.16 whatever the contrast or the building share.
+- Remaining to explain: the −0.06 to −0.16 at low-fall cells; why branch 5's corridor is low where its own cells are flat.
+
+**Branch 5 bench (2026-12-15; `steep_valley.py --profile compound`, `launch_b5.sh`, `b5_compare.py`, `results_steep/compare_b5.txt`)**: the creek measured from 7 sections between marks 39 and 35: a 16 m channel (n 0.03) 0.3 m deep, banks 1 m, floodplain 40 m each side rising at 0.02 (n 0.15), valley sides 0.25; S0 0.02; inflow steps 5 / 15 / 35 m3/s (normal depth 0.19 / 0.37 / 0.59 m; Branch 5 peak about 35). Reference: fine mesh, 1 m2 within 45 m of the thalweg, 91,384 cells (230 s on the CPU): level across the valley flat to 1 cm, 0.60 m at 35. Coarse cells: free16 (96–255 m2, 439 cells), free22 (235 cells), as Towradgi's branch-5 cells. Run minus reference at 35 m3/s (thalweg / 8 m off / 10 m, volume in the reach):
+
+| solver | free16 | free22 |
+|---|---|---|
+| one level | −0.13 / −0.11 / −0.10, 0.72 | −0.16 / −0.15 / −0.12, 0.66 |
+| stream fall (Towradgi recipe) | −0.02 / −0.09 / −0.09, 0.79 | −0.03 / −0.11 / −0.11, 0.77 |
+| fall on the whole floor (`--fall-floor` 0.5 or 2) | +0.10 / +0.08 / +0.12, 1.36 | +0.12 / +0.10 / +0.16, 1.56 |
+| mixed (`mixed_rule`) | −0.00 / −0.07 / −0.07, 0.84 | −0.02 / −0.10 / −0.10, 0.78 |
+| planar (every cell on its fitted plane) | −0.01 / −0.00 / +0.00, 1.07 | −0.01 / +0.00 / +0.01, 1.07 |
+
+- **The bench reproduces the Towradgi pattern**: with the stream fall the thalweg is right and the banks and floodplain are low (−0.07 to −0.11 at 0.6 m depth, 77–85% of the water). The fall comes out at the stream pixels only; the floodplain in the same cell stands at the cell's one level.
+- The whole-floor fall overshoots by as much (as on 2026-12-09). **Planar cells** are within 1 cm out to 10 m, but over-wet the floodplain's edge at 15–20 m (+0.03 to +0.13, partly wet) and cost 31 s against 1 s (6 times the steps, legacy mode).
+- **Planar cells, 2026-12-15**: `cross_levels` read a planar cell at its centroid level, flat; it now reads the cell's tilted surface (as `level_points`). Read so, the fitted-plane cell is −0.04 to −0.08 at the thalweg, +0.05 to +0.06 at 20 m, and wets the valley sides at 30–40 m where the reference is dry: its surface is parallel to the ground, which rises across the valley. **`--plane valley`** (every cell planar on a plane falling down the valley only, at the stream's slope, through the cell's fitted ground at the centroid; on a DEM it would be the nearest stream's slope and direction): within ±0.015 m from the thalweg to 20 m on free16 and free22 at all three flows, volume 0.96–1.07, no side wetting, 12,219 steps (stream fall 10,934; fitted plane 18,140). Next: steeper (S0 0.035), rain 100 mm/h, a pool at the foot (`launch_b5b.sh`).
+- **Harder cases (`launch_b5b.sh`, `launch_b5c.sh`, `compare_b5s35.txt`, `compare_b5rain.txt`, `compare_b5dam.txt`, `dam_score.py`)**: down-valley planar cells (free16 / free22) against fine references at 35 m3/s, thalweg to 20 m: S0 0.035 within ±0.022 (stream fall −0.10 to −0.14 on the bank); rain 100 mm/h with the inflow within ±0.02, volume 0.92 (the sheet on the sides); lake at rest exact (3e-12 m/s). A tailwater of 6 m is no test here (the set-stage boundary pumps the valley full; the reference never steadies). **Pool held by a 4 m embankment at y 55** (`--dam 4`, 1 h steps; the coarse free mesh needs a breakline on the crest, else the cells straddle it and no pool forms, as Brooker St): flowing reach −0.02, but the pool +0.19 to +0.24 and its head +0.10 to +0.16 (stream fall +0.06 to +0.10). Cause: the cells beside the crest took full tilt from the drop over it (one-sided connection for alpha), so their level at the crest edge is s0 x half a cell low and the weir passes less. **`MIXED_ALPHA_CONNECT=1`** (mixed_cells.py, off by default): for alpha two cells are neighbours only when both full-tilt surfaces stand over the shared edge's lowest bed. Pool +0.06 to +0.10, head +0.01 to +0.06 (equal to stream fall), flowing, steep and rain unchanged to 0.01. The pool residual is shared with stream fall: likely the crest's weir on coarse edges, not traced.
+- **Towradgi timing (2026-12-15): WITHDRAWN, the mesh was walled off cell by cell.** See "Planar cells on the GPU, 2026-12-15" below for the corrected set-up and numbers.
+
+## Planar cells on the GPU, 2026-12-15
+
+Stephen: "Do the GPU kernel". Done, opt-in: it runs only when a run builds `Mixed_cells` with variable tilt in compute mode unified. Uncommitted.
+
+- **Code.**
+  - `anuga/shallow_water/gpu/core_planar.{c,h}` (new):
+    - `core_planar_edges` (Mixed_cells.edges_tilt);
+    - `core_planar_fluxes` (the parts of mixed_fluxes this configuration uses);
+    - `core_planar_storage_update` (Tilt_tables_lean.eta, _conveyance, the operator's _update, tensor_friction).
+  - Hooked into `gpu_kernels.c` (Euler step) and `gpu_subgrid.c` (`gpu_subgrid_set_planar`, the storage update, sync, finalize).
+  - `sw_domain_gpu_ext.pyx`: `subgrid_set_planar_gpu`, `subgrid_sync_planar_gpu`. `meson.build`: the new source.
+  - Bench, `mixed_cells.py`: `_gpu_check`, `_gpu_init`, `gpu_sync`.
+  - Bench, `steep_valley.py`: syncs at each yield; no division by zero with `--q 0`.
+- **Supported configuration only:**
+  - variable tilt, `Tilt_tables_lean` store 2, conveyance floor groups (`--kc-floor` > 0);
+  - whole tensor friction with the identity tensor, form paths (with Kd = 0 the 40-step bisection becomes its closed form, to 1e-12);
+  - conveyance split by conveyance, draining limiter, either alpha rule;
+  - one MPI rank.
+
+  Anything else raises NotImplementedError.
+- **Gates (final code).**
+  1. **Production unchanged:** test_mode2 passes on the CPU and GPU builds (modes agree to 2e-13 m). test_phase1, test_phase2 and test_tensor_full pass. Fast pytest suite on the CPU build: 3,862 passed, 0 failed.
+  2. **Branch 5 free16, 5 then 35 m3/s, against legacy:** the envelope is legacy itself with the inflow perturbed by 1e-11 (0.25 mm mean, 31 mm max in one film cell, cross-section 0.6 mm).
+
+     | Run | Level, mean | Level, max | Cross-section |
+     |---|---|---|---|
+     | Unified on the CPU | 0.29 mm | 5.8 mm | 0.8 mm |
+     | GPU | 0.26 mm | 31 mm | 1.3 mm |
+
+  3. **Dam (`--dam 4`, three one-hour holds):** the GPU equals legacy to the printed digit.
+  4. **Still pool at 5 m, an hour on the GPU:** largest speed 1.6e-12 m/s, levels flat to 3e-14 m.
+  5. **Towradgi (30 s, no rain, after the call-order fix below).**
+     - Production subgrid: GPU = unified on the host = legacy, to 4e-12 m.
+     - Planar, unified on the host against legacy: the same 587 steps. Round-off grows smoothly (1e-14 at step 2, 4e-13 at step 13, 1e-9 at step 62) and then spreads through the alpha switching: 0.26 mm mean, 350 cells over 1 mm.
+     - Planar, GPU against host: 5 mm mean, 908 cells over 1 mm. Two sources:
+       - (a) The draining limiter's donor test (below). It seeds a 1.6 cm jump at step 3 in a pit cell, 17073 (one wet sample in 512).
+       - (b) Round-off growing through 0.5 mm films from 5–8 s on.
+
+       With (a) removed by a tolerance, GPU and host agree to 2e-11 for 40 steps (3 s); (b) remains.
+- **Bug found and fixed: build-gpu has no header dependencies.** A field removed from `core_planar.h` was not followed by a rebuild of the pyx. The binding wrote the struct with the old layout, and the device read `alpha_connect` as 0. From 10:25 to 10:48 the GPU silently ran the other alpha rule, and the GPU timings of that window were taken with the wrong rule. The bench gates above ran before (09:57) and after (10:49) that window.
+- **Towradgi timings.**
+  - **Earlier numbers withdrawn.** The first timings (CPU 62 / 32 / 7.2 ms, GPU 3.7 / 14 / 1.8 ms, "planar cells cost no time step", "never tilts") were all wrong. `tow_planar_timing.py` built the mesh from the .sww's per-triangle vertices, so every cell was walled off from its neighbours: no flow between cells, alpha 0 everywhere, mean step 0.181 s. Now the vertices are merged: 9,155 vertices, 54,140 interior edge slots of 54,336.
+  - **Set-up:** subJ_best's mesh, 1 m DEM and friction; subJ_best's cell levels at 9 h; rain 60 mm/h; walls; no structures, ponds or tide; all 18,112 cells planar; MIXED_ALPHA_CONNECT=1; 3 min.
+  - **The start is violent:** water held by the missing structures drains, and the mean step is 0.035–0.037 s (subJ_best 0.19). About 8,000 cells sit at alpha 0, 2,400 in between and 7,600 at 1 after a minute.
+
+  | Run | ms a step |
+  |---|---|
+  | Production subgrid, GPU | 1.89 |
+  | Production subgrid, CPU (OMP 8) | 5.6 |
+  | Planar, 512 samples, GPU | 9.1 |
+  | Planar, 512 samples, CPU (legacy, OMP 8) | 35.4 |
+  | Planar, 4,096 samples, GPU | 45.8 |
+
+  Planar's mean step is about 5% longer than production's (0.037 against 0.035 s), so it takes slightly fewer steps. On the GPU planar costs about 4.8 times production a step at 512 samples, and 24 times at 4,096. The kernel profile on the connected mesh is not redone (the old profile was on the walled-off mesh). Sample-major device arrays, an FP32 cube root and teams-per-cell forms gave little or nothing and are not kept. Kept, with answers unchanged: no planar-table conveyance at alpha 0 (its weight is 0), one evaluation at alpha 1, the closed form above.
+- **Found and explained: unified ignores flux settings changed after the device interface is built (production, not subgrid).**
+  - `set_compute_mode("unified")` builds the device interface at once when the boundaries are already set, and copies `low_froude` into it then. A later `set_low_froude` or `set_tangential_upwind` changes only the Python attribute.
+  - `tow_planar_timing.py` set the boundaries first and called `set_tangential_upwind(True)` after `set_compute_mode`. Legacy, whose C struct is built at the first flux, had low_froude 5 (1 | tangential upwind); unified had 1.
+  - Symptoms: levels equal after two steps, momentum ±2% with no bias (the tangential term needs a velocity), 2 cm by 30 s.
+  - Reproduced on a plain 200 × 100 m ANUGA domain: `set_low_froude(2)` after `set_compute_mode("unified")` leaves momentum 0.16 m2/s off legacy; set before, it agrees exactly.
+  - Fixed in the script (set the flux options before `set_compute_mode`). The bench drivers set the boundaries after the flux options, so their interface is built later and they are unaffected. `tow_subgrid.py` (subJ_best) never sets tangential upwind, and its boundaries come later, so it is unaffected too.
+  - Legacy had the same gap one step later: its C structure is built at the first flux call, so a setting changed between two evolve calls was missed.
+  - **Fixed in ANUGA (2026-12-15, uncommitted):** `Domain._refresh_solver_parameters()` copies the scalar settings again (low_froude, betas, CFL, epsilon, H0, g, minimum height, maximum speed, max and fixed timesteps, velocity extrapolation). It runs at every evolve start and in `set_low_froude` and `set_tangential_upwind`. Unified: new `refresh_scalar_parameters_gpu` in the pyx. Legacy: `update_domain_c_struct`.
+  - Test: `test_setting_changed_after_the_c_structure_is_built_takes_effect` (legacy and unified) fails without the fix and passes with it.
+  - Checks: fast suite 3,864 passed; the GPU test classes and test_compute_mode passed isolated on the GPU build; test_mode2 passed. Towradgi with the old order (`ORDER=after`): GPU = legacy to 3.6e-12 over 30 s.
+  - Worth taking upstream as its own PR.
+- **Found: the draining limiter's donor test is discontinuous at zero mass flux (production `core_subgrid_drain_limit`).**
+  - An edge with mass flux f0 < 0 takes the cell's phi, otherwise the neighbour's (1 at a boundary), for its mass and momentum flux alike.
+  - At a wall the mass flux is zero up to rounding but the momentum flux (the wall's pressure) is large. Planar cell 17073's wall edge: f0 is exactly 0 on the host and -3.5e-15 on the GPU (fused multiply-add). So 1,574 units of x momentum take weight 1 against 0.91.
+  - Tested: a slot counts as outflow only when f0 < -1e-12 × the cell's largest |f0|. GPU and host then agree to 2e-11 through step 40.
+  - **Fixed in production (2026-12-15):** a slot whose |F0| is at most 1e-12 times the larger of its two cells' largest |F0| is neither outflow nor inflow. It is left out of the outflow total and weighted 1 on both sides. That is symmetric across the edge, so momentum stays conservative; before, an interior edge with F0 exactly 0 took phi_neighbour on one side and phi_k on the other.
+  - Checks:
+    - Gates (test_mode2 on the CPU and GPU builds, test_phase1, test_phase2, test_tensor_full) and the fast suite (3,865) pass.
+    - Production Towradgi, 30 s, legacy: bit-identical to before.
+    - Planar, GPU against host: 7e-12 at 0.4 s, 2e-11 at 3 s (was 1.6 cm by step 3). Then 6e-7 at 8 s, and 5 mm mean at 30 s from round-off growth in 0.5 mm films. That is the same at 30 s as before the fix, and of the kind legacy shows against unified on the host (0.26 mm).
+- **512 samples against more:**
+  - The bench `*_pv8_*` runs were 256 against 2,048 samples (`--samples 32`). They agree within 0.01 m on Branch 5: base, S0 0.035, rain and dam, both meshes.
+  - On Towradgi the 3-minute states at 512 and 4,096 differ by about as much as the noise of the violent start, so no answer. A direct check on the tables (level at fixed volumes, alpha 0 and 1) is still to do.
+- **MIXED_ALPHA_CONNECT=1 on the old ladder (`launch_ac.sh`):**
+  - **Lake cases:** as the default.
+  - **Bare slope:** the 0.6 L/s/m case moved slightly (ground depth 17.90 against 18.30 mm; Manning 18.30).
+  - **Ditched slope from dry, 0.6 L/s/m:** a different steady state. Mean depth 16.3 against 33.9 mm, ground depth -7.6 against 18.0 mm: the water stays in the ditches and the sheet never forms. Started at 18.3 mm it reaches the default's answer: hysteresis.
+  - **Valley against wm_kcf1_ts0_a500:** gauge rms 27/29/46/58/51 against 25/36/39/54/54 mm, so two gauges differ by 7 mm, outside the 5 mm tolerance. Wet area -10.8% against -3.7%.
+
+  So neither rule passes the whole ladder: rule 1 fixes the dam pool but breaks the dry-start ditched sheet. Every GPU gate and timing above used rule 1.
+- **Not done for a Towradgi planar run:**
+  - structures, ponds (the pond exchange and the planar storage are not combined), tide, wet start;
+  - which cells are planar (PLANES=stream: one level off the streams);
+  - screening stream slopes (10–90%: 0 to 11%; fitted ground planes up to 166% on the escarpment);
+  - the structures read the centroid level, not the tilted surface.

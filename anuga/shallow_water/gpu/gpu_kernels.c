@@ -16,6 +16,7 @@
 
 // Core kernels (shared with sw_domain_openmp_ext)
 #include "core_kernels.h"
+#include "core_planar.h"
 
 // NVTX profiling hooks (no-ops unless -DNVTX_ENABLED)
 #include "gpu_nvtx.h"
@@ -652,6 +653,8 @@ double gpu_evolve_one_euler_step(struct gpu_domain *GD, double max_timestep, int
         if (SG != NULL && subgrid_p0) core_extrapolate_edges_p0(&GD->D);
         else gpu_extrapolate_edges(GD, 0.0);
     }
+    // planar cells (#508): their edge values and tilt over the extrapolation's (Mixed_cells.edges_tilt)
+    if (SG != NULL && SG->planar != NULL) core_planar_edges(&GD->D, SG->planar);
 
     gpu_evaluate_reflective_boundary(GD);
     gpu_evaluate_dirichlet_boundary(GD);
@@ -664,7 +667,10 @@ double gpu_evolve_one_euler_step(struct gpu_domain *GD, double max_timestep, int
     gpu_evaluate_flather_boundary(GD);
     gpu_evaluate_normal_depth_boundary(GD);
 
-    if (SG != NULL) {
+    if (SG != NULL && SG->planar != NULL) {
+        local_timestep = core_planar_fluxes(&GD->D, SG->planar, SG->sub_invn, SG->cell_neff,
+                                            SG->slot_flux, SG->cell_pres);
+    } else if (SG != NULL) {
         local_timestep = core_compute_fluxes_subgrid(&GD->D, 0, 1, SG->sub_z, SG->nsub,
                                                      SG->slot_flux, SG->cell_pres,
                                                      SG->sub_invn, SG->cell_neff, SG->edge_scratch,
@@ -741,6 +747,8 @@ double gpu_evolve_one_euler_step(struct gpu_domain *GD, double max_timestep, int
     // Subgrid, whole tensor friction: the update applied the smaller friction
     // rate to both momentum components; the transverse one takes the rest.
     if (SG != NULL && apply_forcing) gpu_subgrid_tensor_transverse(GD, timestep);
+    // planar cells: their transverse friction is in the storage update (Mixed_cells.tensor_friction), with this step
+    if (SG != NULL && SG->planar != NULL) SG->planar->dt = timestep;
     GD->as_ready = 1;
 
     NVTX_POP();  // gpu_evolve_one_euler_step

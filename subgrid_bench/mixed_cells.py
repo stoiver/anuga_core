@@ -54,6 +54,7 @@ ROOT = HERE.parent
 #   3: as 2, and "holds a sheet" means the water above the plane is more than min_sub deep on average over the cell
 #      (a pool in one corner that just reaches the plane there is not a sheet)
 TILT_SHEET = 0
+ALPHA_CONNECT = int(os.environ.get("MIXED_ALPHA_CONNECT", "0"))   # 2026-12-15: see Mixed_cells.edges_tilt
 # TILT_OVER, TILT_STORE (--tilt-over, --tilt-store, 2026-12-05; store 2 the default since 2026-12-06, over 0: the sample count as it was), the
 #   storage study. TILT_OVER k: the variable-tilt cell's storage from m * k samples a cell in place of m * 64 (the
 #   planar table P, its tensor and the edge rows are not touched). TILT_STORE (Tilt_tables_lean):
@@ -1075,7 +1076,8 @@ class Mixed_cells:
         d = self.domain = domain
         if vtilt is None:
             vtilt = isinstance(op.tables, Tilt_tables)     # variable tilt wherever its tables were built (the default planar cell)
-        assert d.multiprocessor_mode == 1, "mixed cells: compute mode legacy"
+        # compute mode unified (2026-12-15): variable-tilt planar cells only, on the device (core_planar.c; _gpu_init)
+        assert d.multiprocessor_mode == 1 or vtilt, "mixed cells: compute mode legacy (unified: variable-tilt cells only)"
         assert d.timestep_fluxcalls == 1, "mixed cells: Euler steps (DE0)"
         assert all(getattr(d, b) == 0.0 for b in ("beta_w", "beta_w_dry", "beta_uh", "beta_uh_dry", "beta_vh", "beta_vh_dry"))
         assert op.conveyance_split and op.edge_flux
@@ -1249,6 +1251,7 @@ class Mixed_cells:
         assert 0.0 <= self.tilt_lo < self.tilt_hi
         # variable tilt, diagnostics (the linearisation of 2026-12-03 was done with each of these the other way):
         self.limit_alpha = False                  # True: the gradient that sets alpha goes through the limiter (the pools of a staircase then keep alpha 0)
+        self.edge_above_plane = None             # ALPHA_CONNECT: the edge's lowest bed above the cell's own plane at the edge midpoint
         self.one_sided = True                     # False: for alpha, two cells are neighbours only with water over the edge on both sides (likewise)
         self.unconnected = 0.0                    # 1: for alpha, a neighbour not connected stands on the plane (a still pond is then not a fixed point)
         self.blend_cap = blend_cap                # diagnostics: theta no larger than this (0: the cells stay level cells)
@@ -1320,9 +1323,78 @@ class Mixed_cells:
 
         def distribute(*args, **kwargs):
             orig(*args, **kwargs)
-            self.edges()
+            if d.multiprocessor_mode != 2:          # unified: the device does it (core_planar_edges)
+                self.edges()
         d.distribute_to_vertices_and_edges = distribute
         d.compute_fluxes = self.compute_fluxes
+        self._gpu_dom = None
+        if d.multiprocessor_mode == 2:
+            self._gpu_check()
+            d.subgrid_gpu_init = self._gpu_init
+
+    def _gpu_check(self):
+        """Compute mode unified runs only the configuration of core_planar.c: say what else is set."""
+        T, op = self.vt, self.op
+        bad = [name for name, on in (
+            ("standard cells", self.standard.any()), ("thin layer", self.thin), ("pools", self.pool is not None),
+            ("blend", self.blend is not None), ("--ditch-slope", bool(DITCH_SLOPE)), ("--tilt-sheet", bool(TILT_SHEET)),
+            ("--edge-cap", bool(EDGE_CAP)), ("MIXED_NEFF_GUARD", bool(NEFF_GUARD)), ("MIXED_KC_SLOW", bool(KC_SLOW)),
+            ("fixed shares (split)", bool((self.split >= 0.0).any())), ("tables other than Tilt_tables_lean store 2",
+             not (isinstance(T, Tilt_tables_lean) and T.store == 2)),
+            ("no conveyance floor groups", KC_FLOOR > 0.0 and T.kb is None), ("friction form " + self.friction_form, self.friction_form != "paths"),
+            ("no whole tensor friction (tensor_full)", op._set_friction != self.tensor_friction),
+            ("a tensor other than the identity", not (np.all(T.tR[:, :, 0] == 1.0) and np.all(T.tR[:, :, 1] == 0.0) and np.all(T.tR[:, :, 2] == 1.0))),
+            ("limit_alpha / unconnected / level_at / fixed (diagnostics)", self.limit_alpha or self.unconnected != 0.0 or self.level_at != "wet" or T.fixed is not None),
+            ("no draining limiter", not getattr(self.domain, "subgrid_drain_limiter", False)), ("no conveyance split", not op.conveyance_split),
+            ("--kc-floor 0", not KC_FLOOR > 0.0),
+            ("more than one MPI rank (alpha has no halo exchange)", getattr(self.domain, "numproc", 1) > 1),
+        ) if on]
+        if bad:
+            raise NotImplementedError("planar cells in compute mode unified do not support: " + ", ".join(bad))
+
+    def _gpu_init(self, gpu_dom):
+        """Compute mode unified, on the first step: the subgrid's own mapping with the planar table P (the cells
+        with one level take their level and conveyance from it), then the planar cells' arrays (core_planar.h)."""
+        from anuga.shallow_water.sw_domain_gpu_ext import subgrid_set_planar_gpu
+        d, op, T = self.domain, self.op, self.vt
+        op.tables = T.P
+        try:
+            op._init_gpu(gpu_dom)
+        finally:
+            op.tables = T
+        n, c = self.n, (lambda a, t=np.float64: np.ascontiguousarray(a, dtype=t))
+        ipl = np.full(n, -1, np.int64)
+        ipl[T.ix] = np.arange(len(T.ix))
+        plane = np.where(self.tilt[:, None], self.plane, 0.0)
+        if self.edge_above_plane is None:
+            self.edge_above_plane = self.edge_low - (self.plane_c[:, None] + np.einsum("kej,kj->ke", self.dxe, self.plane))
+        if self.tfull is None:
+            self._tfull_dev = np.zeros((n, 5))
+        else:
+            self._tfull_dev = c(np.stack(self.tfull, axis=1))
+        one = lambda a, t=np.float64: c(a, t) if np.size(a) else np.zeros(1, t)
+        nbmax, bstart, bc, bw, nb, bv = T.kb if T.kb is not None else (1, np.zeros((1, 2), np.int64), np.zeros((1, 1)), np.zeros((1, 1)), np.zeros(1, np.int64), np.zeros((1, 1)))
+        arr = dict(planar=c(T.planar, np.uint8), ipl=ipl, plane=c(plane), plane_c=c(self.plane_c), shat=c(self.shat), s0=c(self.s0),
+                   Mls=c(self.M), Ma=c(self.Ma), dxe=c(self.dxe), evec=c(self.evec), rise=c(self.rise), edge_low=c(self.edge_low),
+                   edge_ap=c(self.edge_above_plane), rz_true=c(self.rz_true), up=c(self.up), row_w=c(self.rw), flat=c(self.flat, np.uint8),
+                   s0s=one(T.s0), S0=one(T.S0), in0=one(T.in0), s1=one(T.s1), S1=one(T.S1), R1=one(T.R1),
+                   in1=one(T.in1 if T.in1 is not None else T.in0), pr0p=one(T.pr0p), pinmax=one(T.pinmax[T.ix]), s1lo=one(T.s1lo[T.ix]),
+                   bstart=one(bstart, np.int64), nbin=one(nb, np.int64), bc=one(bc), bw=one(bw), bv=one(bv),
+                   alpha=T.alpha, alpha_next=T.alpha_next, mwr=T.mwr, zmin_now=T.zmin_now, kc=T.kc, frac=T.frac, w=T.w, tfull=self._tfull_dev)
+        for k in ("alpha", "alpha_next", "mwr", "zmin_now", "kc", "frac", "w"):
+            assert arr[k].flags.c_contiguous and arr[k].dtype == np.float64
+        self._gpu_arrays = arr                       # the device maps these addresses: keep them alive
+        subgrid_set_planar_gpu(gpu_dom, arr, int(self.nsub), int(T.M), int(len(T.ix)), int(nbmax),
+                               float(self.tilt_lo), float(self.tilt_hi), float(self.min_sub), float(self.h_dry), float(self.beta),
+                               float(KC_FLOOR), float(getattr(T, "tfloor", 1.0e-3)), int(ALPHA_CONNECT))
+        self._gpu_dom = gpu_dom
+        print(f"==> planar cells on the device (compute mode unified): {len(T.ix):,} variable-tilt of {n:,} cells, {T.M:,} samples a cell", flush=True)
+
+    def gpu_sync(self):
+        """Unified: the device's alpha, levels and conveyance back into the tables' arrays (for diagnostics)."""
+        if self._gpu_dom is not None:
+            from anuga.shallow_water.sw_domain_gpu_ext import subgrid_sync_planar_gpu
+            subgrid_sync_planar_gpu(self._gpu_dom)
 
     def edges_tilt(self):
         """Variable-tilt cells (Tilt_tables). With a the cell's alpha (the storage's, one step behind) and an the
@@ -1361,7 +1433,17 @@ class Mixed_cells:
         pw = limit(dw, np.einsum("kej,kj->ke", self.dxe, gw), self.beta)
         GwP = pw[:, None] * gw
         conna = conn
-        if self.one_sided:
+        if ALPHA_CONNECT:
+            # 2026-12-15 (MIXED_ALPHA_CONNECT=1): for alpha, two wet cells are neighbours when BOTH would have water over the
+            # shared edge with their surfaces at full tilt: depth above the own plane at the centroid more than the edge's lowest
+            # bed stands above the own plane at the edge. A sheet's staircase stays connected (the planar surface lies over the
+            # ground at the edge); water falling over a crest does not (the lower cell's full-tilt surface is far below the
+            # crest), so the drop over a weir no longer sets the pool cell beside it to full tilt.
+            if self.edge_above_plane is None:
+                self.edge_above_plane = self.edge_low - (self.plane_c[:, None] + np.einsum("kej,kj->ke", self.dxe, self.plane))
+            ft = np.where(self.tilt[:, None], (w - self.plane_c)[:, None] - self.edge_above_plane, w[:, None] - self.edge_low) > self.min_sub
+            conna = self.interior & wet[:, None] & wet[nb] & ft & ft[nb, self.ne]
+        elif self.one_sided:
             # for alpha, two wet cells are neighbours when either has water over the edge between them: the pools
             # of a staircase (each cell's water at its downhill side, the edge dry on the lower cell's side) are
             conna = self.interior & wet[:, None] & wet[nb] & ((over > self.min_sub) | (over[nb, self.ne] > self.min_sub))

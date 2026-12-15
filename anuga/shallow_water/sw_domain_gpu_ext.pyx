@@ -48,6 +48,53 @@ cdef extern from "core_kernels.h" nogil:
         double *dV
         double cw
 
+cdef extern from "core_planar.h" nogil:
+    cdef struct planar_cells:
+        int64_t n, nsub, M, npl, nbmax
+        double tilt_lo, tilt_hi, min_sub, h_dry, beta, kc_floor, tfloor
+        int alpha_connect
+        double dt
+        unsigned char *planar
+        int64_t *ipl
+        double *plane
+        double *plane_c
+        double *shat
+        double *s0
+        double *Mls
+        double *Ma
+        double *dxe
+        double *evec
+        double *rise
+        double *edge_low
+        double *edge_ap
+        double *rz_true
+        double *up
+        double *row_w
+        unsigned char *flat
+        double *s0s
+        double *S0
+        double *in0
+        double *s1
+        double *S1
+        double *R1
+        double *in1
+        double *pr0p
+        double *pinmax
+        double *s1lo
+        int64_t *bstart
+        int64_t *nbin
+        double *bc
+        double *bw
+        double *bv
+        double *alpha
+        double *alpha_next
+        double *mwr
+        double *zmin_now
+        double *kc
+        double *frac
+        double *w
+        double *tfull
+
 cdef extern from "gpu_domain.h" nogil:
     cdef struct gpu_subgrid:
         int64_t limited
@@ -301,6 +348,8 @@ cdef extern from "gpu_domain.h" nogil:
     double gpu_subgrid_pond_exchange(gpu_domain *GD, double dt)
     void gpu_subgrid_sync_ponds(gpu_domain *GD)
     void gpu_subgrid_finalize(gpu_domain *GD)
+    int gpu_subgrid_set_planar(gpu_domain *GD, const planar_cells *P)
+    void gpu_subgrid_sync_planar(gpu_domain *GD)
 
     # Function declarations - initialization and cleanup
     int gpu_domain_init(gpu_domain *GD, MPI_Comm comm, int rank, int nprocs)
@@ -3592,3 +3641,58 @@ def flop_counters_get_global_stats(GPUDomain gpu_dom):
         'num_gpus': nprocs,
         'per_gpu_gflops_per_second': (global_flops / 1.0e9) / nprocs if nprocs > 0 else 0.0,
     }
+
+
+_PLANAR_F8 = ('plane', 'plane_c', 'shat', 's0', 'Mls', 'Ma', 'dxe', 'evec', 'rise', 'edge_low', 'edge_ap',
+              'rz_true', 'up', 'row_w', 's0s', 'S0', 'in0', 's1', 'S1', 'R1', 'in1', 'pr0p', 'pinmax', 's1lo',
+              'bc', 'bw', 'bv', 'alpha', 'alpha_next', 'mwr', 'zmin_now', 'kc', 'frac', 'w', 'tfull')
+_PLANAR_I8 = ('ipl', 'bstart', 'nbin')
+_PLANAR_U1 = ('planar', 'flat')
+
+
+def subgrid_set_planar_gpu(GPUDomain gpu_dom, dict arrays, int64_t nsub, int64_t M, int64_t npl, int64_t nbmax,
+                           double tilt_lo, double tilt_hi, double min_sub, double h_dry, double beta,
+                           double kc_floor, double tfloor, int alpha_connect):
+    """Planar cells with variable tilt (#508, core_planar.h): map the arrays (C-contiguous, float64 / int64 /
+    uint8 by name; the caller keeps them alive: the state arrays alpha, alpha_next, mwr, zmin_now, kc, frac, w
+    and tfull are read back into them by subgrid_sync_planar_gpu). After init_subgrid_gpu."""
+    cdef planar_cells P
+    memset(&P, 0, sizeof(planar_cells))
+    P.n = gpu_dom.GD.D.number_of_elements
+    P.nsub, P.M, P.npl, P.nbmax = nsub, M, npl, nbmax
+    P.tilt_lo, P.tilt_hi, P.min_sub, P.h_dry, P.beta = tilt_lo, tilt_hi, min_sub, h_dry, beta
+    P.kc_floor, P.tfloor, P.alpha_connect = kc_floor, tfloor, alpha_connect
+    cdef dict addr = {}
+    for names, dt in ((_PLANAR_F8, np.float64), (_PLANAR_I8, np.int64), (_PLANAR_U1, np.uint8)):
+        for k in names:
+            a = arrays[k]
+            if not isinstance(a, np.ndarray) or a.dtype != dt or not a.flags.c_contiguous or a.size == 0:
+                raise ValueError(f'subgrid_set_planar_gpu: {k} must be a non-empty C-contiguous {np.dtype(dt).name} array')
+            addr[k] = <uintptr_t> a.ctypes.data
+    P.plane = <double *> <uintptr_t> addr['plane']; P.plane_c = <double *> <uintptr_t> addr['plane_c']
+    P.shat = <double *> <uintptr_t> addr['shat']; P.s0 = <double *> <uintptr_t> addr['s0']
+    P.Mls = <double *> <uintptr_t> addr['Mls']; P.Ma = <double *> <uintptr_t> addr['Ma']
+    P.dxe = <double *> <uintptr_t> addr['dxe']; P.evec = <double *> <uintptr_t> addr['evec']
+    P.rise = <double *> <uintptr_t> addr['rise']; P.edge_low = <double *> <uintptr_t> addr['edge_low']
+    P.edge_ap = <double *> <uintptr_t> addr['edge_ap']; P.rz_true = <double *> <uintptr_t> addr['rz_true']
+    P.up = <double *> <uintptr_t> addr['up']; P.row_w = <double *> <uintptr_t> addr['row_w']
+    P.s0s = <double *> <uintptr_t> addr['s0s']; P.S0 = <double *> <uintptr_t> addr['S0']
+    P.in0 = <double *> <uintptr_t> addr['in0']; P.s1 = <double *> <uintptr_t> addr['s1']
+    P.S1 = <double *> <uintptr_t> addr['S1']; P.R1 = <double *> <uintptr_t> addr['R1']
+    P.in1 = <double *> <uintptr_t> addr['in1']; P.pr0p = <double *> <uintptr_t> addr['pr0p']
+    P.pinmax = <double *> <uintptr_t> addr['pinmax']; P.s1lo = <double *> <uintptr_t> addr['s1lo']
+    P.bc = <double *> <uintptr_t> addr['bc']; P.bw = <double *> <uintptr_t> addr['bw']; P.bv = <double *> <uintptr_t> addr['bv']
+    P.alpha = <double *> <uintptr_t> addr['alpha']; P.alpha_next = <double *> <uintptr_t> addr['alpha_next']
+    P.mwr = <double *> <uintptr_t> addr['mwr']; P.zmin_now = <double *> <uintptr_t> addr['zmin_now']
+    P.kc = <double *> <uintptr_t> addr['kc']; P.frac = <double *> <uintptr_t> addr['frac']
+    P.w = <double *> <uintptr_t> addr['w']; P.tfull = <double *> <uintptr_t> addr['tfull']
+    P.ipl = <int64_t *> <uintptr_t> addr['ipl']; P.bstart = <int64_t *> <uintptr_t> addr['bstart']
+    P.nbin = <int64_t *> <uintptr_t> addr['nbin']
+    P.planar = <unsigned char *> <uintptr_t> addr['planar']; P.flat = <unsigned char *> <uintptr_t> addr['flat']
+    if gpu_subgrid_set_planar(&gpu_dom.GD, &P) != 0:
+        raise RuntimeError('subgrid_set_planar_gpu failed')
+
+
+def subgrid_sync_planar_gpu(GPUDomain gpu_dom):
+    """The planar cells' state (alpha, alpha_next, mwr, zmin_now, kc, frac, w, tfull) back to the host arrays."""
+    gpu_subgrid_sync_planar(&gpu_dom.GD)
