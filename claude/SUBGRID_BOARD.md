@@ -509,6 +509,18 @@ Stephen: "Do the GPU kernel". Done, opt-in: it runs only when a run builds `Mixe
   | Planar, 512 samples, CPU (legacy, OMP 8) | 35.4 |
   | Planar, 4,096 samples, GPU | 45.8 |
 
+  **Retimed 2026-12-15, 17:00** (`results_towradgi/retime_20261215/`), after the settings fix (tangential upwind now on in every run) and the limiter fix:
+
+  | Run | Steps | ms a step |
+  |---|---|---|
+  | Production subgrid, GPU | 5,078 | 1.91 |
+  | Production subgrid, CPU (legacy, OMP 8) | 5,078 | 5.82 |
+  | Planar, 512 samples, GPU | 4,865 | 9.12 |
+  | Planar, 512 samples, CPU (legacy, OMP 8) | 4,859 | 35.31 |
+  | Planar, 4,096 samples, GPU | 4,857 | 45.31 |
+
+  Within 2–4% of the earlier table, so the earlier ratios stand: on the GPU, planar costs 4.8 times production a step at 512 samples and 24 times at 4,096; the GPU is 3.9 times the CPU for planar and 3.0 times for production.
+
   Planar's mean step is about 5% longer than production's (0.037 against 0.035 s), so it takes slightly fewer steps. On the GPU planar costs about 4.8 times production a step at 512 samples, and 24 times at 4,096. The kernel profile on the connected mesh is not redone (the old profile was on the walled-off mesh). Sample-major device arrays, an FP32 cube root and teams-per-cell forms gave little or nothing and are not kept. Kept, with answers unchanged: no planar-table conveyance at alpha 0 (its weight is 0), one evaluation at alpha 1, the closed form above.
 - **Found and explained: unified ignores flux settings changed after the device interface is built (production, not subgrid).**
   - `set_compute_mode("unified")` builds the device interface at once when the boundaries are already set, and copies `low_froude` into it then. A later `set_low_froude` or `set_tangential_upwind` changes only the Python attribute.
