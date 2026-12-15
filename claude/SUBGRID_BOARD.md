@@ -454,6 +454,28 @@ std_x4_best (best settings on the coarse standard mesh) running 16:32.
 - The whole-floor fall overshoots by as much (as on 2026-12-09). **Planar cells** are within 1 cm out to 10 m, but over-wet the floodplain's edge at 15–20 m (+0.03 to +0.13, partly wet) and cost 31 s against 1 s (6 times the steps, legacy mode).
 - **Planar cells, 2026-12-15**: `cross_levels` read a planar cell at its centroid level, flat; it now reads the cell's tilted surface (as `level_points`). Read so, the fitted-plane cell is −0.04 to −0.08 at the thalweg, +0.05 to +0.06 at 20 m, and wets the valley sides at 30–40 m where the reference is dry: its surface is parallel to the ground, which rises across the valley. **`--plane valley`** (every cell planar on a plane falling down the valley only, at the stream's slope, through the cell's fitted ground at the centroid; on a DEM it would be the nearest stream's slope and direction): within ±0.015 m from the thalweg to 20 m on free16 and free22 at all three flows, volume 0.96–1.07, no side wetting, 12,219 steps (stream fall 10,934; fitted plane 18,140). Next: steeper (S0 0.035), rain 100 mm/h, a pool at the foot (`launch_b5b.sh`).
 - **Harder cases (`launch_b5b.sh`, `launch_b5c.sh`, `compare_b5s35.txt`, `compare_b5rain.txt`, `compare_b5dam.txt`, `dam_score.py`)**: down-valley planar cells (free16 / free22) against fine references at 35 m3/s, thalweg to 20 m: S0 0.035 within ±0.022 (stream fall −0.10 to −0.14 on the bank); rain 100 mm/h with the inflow within ±0.02, volume 0.92 (the sheet on the sides); lake at rest exact (3e-12 m/s). A tailwater of 6 m is no test here (the set-stage boundary pumps the valley full; the reference never steadies). **Pool held by a 4 m embankment at y 55** (`--dam 4`, 1 h steps; the coarse free mesh needs a breakline on the crest, else the cells straddle it and no pool forms, as Brooker St): flowing reach −0.02, but the pool +0.19 to +0.24 and its head +0.10 to +0.16 (stream fall +0.06 to +0.10). Cause: the cells beside the crest took full tilt from the drop over it (one-sided connection for alpha), so their level at the crest edge is s0 x half a cell low and the weir passes less. **`MIXED_ALPHA_CONNECT=1`** (mixed_cells.py, off by default): for alpha two cells are neighbours only when both full-tilt surfaces stand over the shared edge's lowest bed. Pool +0.06 to +0.10, head +0.01 to +0.06 (equal to stream fall), flowing, steep and rain unchanged to 0.01. The pool residual is shared with stream fall: likely the crest's weir on coarse edges, not traced.
+- **Accuracy against cost (2026-12-15; `launch_b5cost.sh`, `b5_cost_score.py`, `results_steep/compare_b5cost.txt`)**:
+  - Set-up: the Branch 5 bench against b5_ref (fine mesh, 91,384 cells). Score: the largest |run − ref| of the level from the thalweg to 20 m, at 35 m3/s. CPU, legacy mode, OMP 8.
+  - Planar: valley plane, MIXED_ALPHA_CONNECT=1, 512 samples, as timed on Towradgi.
+  - Stored runs re-run on HEAD (after the limiter fix) are bit-identical: `b5_fall_free16` and `b5_pvac_free16`.
+
+  | Solver | Cells | Max error, m | Volume | CPU wall, s |
+  |---|---|---|---|---|
+  | Planar | 128 / 235 / 439 / 4,436 | 0.021 / 0.011 / 0.012 / 0.019 | 0.92–0.97 | 5 / 9 / 18 / 241 |
+  | Stream fall | 128 → 9,013 (6 meshes) | 0.123 → 0.037 | 0.75 → 0.91 | 0 → 93 |
+  | Standard | 439 → 9,013 (5 meshes) | 0.147 → 0.068 | 1.43 → 1.20, wets the sides | 0 → 6 |
+
+  - **Planar on 235 cells is at the reference's own accuracy (about 1 cm).**
+    - Stream fall is 3.4 times worse at 38 times the cells.
+    - Standard is 6 times worse at 38 times the cells and still converging slowly. Standard over-holds water (volume 1.2–1.65) and wets the valley sides at 30–40 m where the reference is dry.
+  - Cost a cell-step (same mesh, 4,436 cells, CPU): planar 1.45 µs, stream fall 0.22, standard 0.023. That is planar 6.6 times stream fall (Towradgi CPU 6.1, GPU 4.8).
+  - On this reach planar wins on cost through far fewer cells, not a cheaper step: 9 s against 6 s for standard on 9,013 cells at 6 times the error.
+  - Limits:
+    - One steady compound reach on tiny meshes, where wall times are overhead-heavy; the cell-step costs are the portable part.
+    - Coarsest planar (128 cells) holds 0.60 of the water at 5 m3/s.
+    - At 15 m3/s, `b5c_pv512_free5` is dry at one offset where the reference is wet.
+    - Not the Towradgi target (std_x0p5z1_best at the marks and gauge): planar cannot run that set-up yet (structures, ponds, tide, wet start not wired).
+
 - **Towradgi timing (2026-12-15): WITHDRAWN, the mesh was walled off cell by cell.** See "Planar cells on the GPU, 2026-12-15" below for the corrected set-up and numbers.
 
 ## Planar cells on the GPU, 2026-12-15
