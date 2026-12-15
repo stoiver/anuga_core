@@ -568,6 +568,8 @@ def main():
                         extra.update(slot_flux=domain._subgrid_slot_flux, phi=domain._subgrid_phi, cell_pres=domain._subgrid_cell_pres)
                     if sub and eframe is not None:
                         extra.update(wedge=eframe.wedge.copy(), edge_offset=eframe.F)
+                    if vt:   # 2026-12-16, downscale.py: the planar surface is tilt_w + tilt_alpha * plane . (x - cen)
+                        extra.update(tilt_w=tables.w.copy(), tilt_alpha=tables.alpha.copy(), tilt_planar=tables.planar.copy(), plane=plane.copy())
                 np.savez(outdir / f"state_{k}.npz", nodes=nodes, tris=tris, neighbours=domain.neighbours, neighbour_edges=domain.neighbour_edges, normals=domain.normals,
                          edgelengths=domain.edgelengths, area=area, cen=cen, level=w, bed=z, xmom=xm, ymom=ym, height_edge=Qn["height"].edge_values,
                          stage_edge=Qn["stage"].edge_values, xmom_edge=Qn["xmomentum"].edge_values, ymom_edge=Qn["ymomentum"].edge_values,
