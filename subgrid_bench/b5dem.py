@@ -559,6 +559,29 @@ def cmd_run(args):
             pl = np.ones(n, bool)
             if args.plane_rule == "fit":                # every cell's plane fitted to its own ground
                 plane_c, plane = mixed_cells.fit_planes(nodes, tris, bed)
+            elif args.plane_rule == "creek":            # stream planes' slopes, their direction down the creek line (2026-12-17)
+                from scipy.spatial import cKDTree
+                tt = corridor()[2][:, :2]
+                s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(tt, axis=0).T))]
+                S = np.arange(0.0, s_[-1] + 0.5, 1.0)
+                L = np.c_[np.interp(S, s_, tt[:, 0]), np.interp(S, s_, tt[:, 1])]
+                tg = np.array([L[min(i + 10, len(S) - 1)] - L[max(i - 10, 0)] for i in range(len(S))])   # over +-10 m
+                tg /= np.hypot(*tg.T)[:, None]
+                dl, j = cKDTree(L).query(cen)
+                mag = np.hypot(*plane.T)
+                if args.creek_slope > 0.0:                # the slope from the creek's own bed over +-creek_slope m
+                    nr = np.c_[-tg[:, 1], tg[:, 0]]
+                    zl = np.array([bed(L[i, 0] + np.arange(-5.0, 5.5) * nr[i, 0], L[i, 1] + np.arange(-5.0, 5.5) * nr[i, 1]).min()
+                                   for i in range(len(S))])
+                    R_ = int(args.creek_slope)
+                    sl_ = np.array([-np.polyfit(S[max(i - R_, 0):i + R_ + 1], zl[max(i - R_, 0):i + R_ + 1], 1)[0] for i in range(len(S))])
+                    mag = np.where(near & (dl <= args.creek_within), np.clip(sl_[j], 0.0, 0.3), mag)
+                old = plane.copy()
+                on = near & (dl <= args.creek_within)
+                plane = np.where(on[:, None], -mag[:, None] * tg[j], plane)       # plane is the rise: up the creek
+                turned = on & (mag > 0) & ((old * plane).sum(axis=1) < np.cos(np.radians(30.0)) * mag ** 2)
+                info.update(creek_turned=int(turned.sum()))
+                print(f"==> creek: {int(turned.sum())} of {int(on.sum())} stream planes within {args.creek_within:g} m turned more than 30 degrees", flush=True)
             elif args.plane_rule == "bends":            # one level where the creek turns more than 30 degrees within +-20 m
                 from scipy.spatial import cKDTree
                 tt = corridor()[2][:, :2]
@@ -630,8 +653,11 @@ def main():
     r.add_argument("--q", type=float, nargs="+", default=[5.0, 15.0, 35.0]); r.add_argument("--hold", type=float, default=1200.0)
     r.add_argument("--yieldstep", type=float, default=10.0); r.add_argument("--samples", type=int, default=32)
     r.add_argument("--mode", default=None); r.add_argument("--name", default=None)
-    r.add_argument("--plane-rule", choices=["stream", "fit", "bends"], default="stream", help="planar: stream planes within 60 m of the 5 ha stream (default), "
+    r.add_argument("--plane-rule", choices=["stream", "fit", "bends", "creek"], default="stream", help="planar: stream planes within 60 m of the 5 ha stream (default), "
                    "every cell's plane fitted to its ground, or stream planes with the cells on bends one level")
+    r.add_argument("--creek-within", type=float, default=30.0, help="plane rule creek: only cells this close to the creek line")
+    r.add_argument("--creek-slope", type=float, default=0.0, help="plane rule creek: the planes' slope from the creek bed over "
+                   "+- this many m (0: the stream planes' slope)")
     r.add_argument("--crest-raise", type=float, default=0.0, help="set the sills' crest heights explicitly: sub-faces of the "
                    "edges on sill and rim lines raised to the highest ground within this many m across (0: off)")
     r.add_argument("--outlet", choices=["free", "normal"], default="free", help="outlet boundary: free outfall (default) or "
