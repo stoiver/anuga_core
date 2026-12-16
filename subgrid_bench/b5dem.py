@@ -34,6 +34,9 @@ ORIGIN = np.array([306000.0, 6194700.0])
 D_TOP, D_FOOT = 5240.0, 4915.0                  # drainage distance of the reach's ends (m to the outlet)
 HALF = 70.0                                     # half width of the corridor
 MESHES = {"coarse": 250.0, "coarse2": 500.0, "fine1": 1.0, "fine2": 2.0}     # largest triangle area, m2
+MESHES["coarse_xs"] = 250.0         # coarse_rim plus a straight cross-section line every XS_STEP m down the creek (a test)
+XS_STEP = 20.0
+MESHES["coarse_lip"] = 250.0        # coarse_rim plus an edge on each drop's lip (drop_lips)
 MESHES["coarse_rim"] = 250.0        # coarse_crest plus the ridges that hold each sill's pool from the side (pool_rims)
 MESHES["coarse_crest"] = 250.0      # coarse, with cell edges on the sill crests found by channel_sills()
 MESHES["coarse_sills"] = 250.0      # coarse, with cell edges along the controls: the drop's lip and the two sills (b5dem_diag.py's profile)
@@ -162,12 +165,43 @@ def channel_sills(rise=0.3, upstream=40.0, half=30.0, reach=8.0, spacing=None):
     return out
 
 
-def pool_rims(sills=None, near=15.0, width=20.0, prominence=0.3, min_length=15.0, spacing=None):
+def drop_lips(fall=1.0, within=6.0, half=20.0, spacing=None):
+    """The lip of each drop in the creek (2026-12-17): along the smoothed thalweg, every 1 m, the lowest bed within
+    10 m across it; a lip is the first point of a run where the bed falls `fall` or more within `within` m
+    downstream. A straight line square to the thalweg there, `half` each way, coarsened (crest_coarsen) and cut to
+    the corridor. Returns [(s, lip bed, line)]."""
+    from shapely.geometry import LineString, Polygon
+    if spacing is None:
+        spacing = 0.8 * np.sqrt(4.0 * MESHES["coarse"] / np.sqrt(3.0))
+    bed, _ = ground()
+    P = Polygon(corridor()[0]).buffer(-15.0)               # end well inside: no small cells against the outline
+    tt = corridor()[2][:, :2]
+    s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(tt, axis=0).T))]
+    S = np.arange(0.0, s_[-1], 1.0)
+    Pt = np.c_[np.interp(S, s_, tt[:, 0]), np.interp(S, s_, tt[:, 1])]
+    T = np.gradient(Pt, axis=0); T /= np.hypot(*T.T)[:, None]
+    N = np.c_[-T[:, 1], T[:, 0]]
+    off = np.arange(-10.0, 10.5, 1.0)
+    zl = np.array([bed(Pt[i, 0] + off * N[i, 0], Pt[i, 1] + off * N[i, 1]).min() for i in range(len(S))])
+    w = int(within)
+    steep = np.array([zl[i] - zl[min(i + w, len(S) - 1)] >= fall for i in range(len(S))])
+    out = []
+    for i in np.flatnonzero(steep & ~np.r_[False, steep[:-1]]):
+        seed = np.array([Pt[i] + o * N[i] for o in np.arange(-half, half + 0.1, 1.0)])
+        g = LineString(seed).intersection(P)
+        if g.is_empty or g.geom_type != "LineString":
+            continue
+        L = np.array(g.coords)
+        out.append((float(S[i]), float(zl[i]), L[[0, -1]]))      # straight: its two ends (the mesh splits it)
+    return out
+
+
+def pool_rims(sills=None, near=15.0, width=20.0, prominence=0.3, min_length=15.0, spacing=None, join=4.0):
     """Ridges that hold a sill's pool from the side (2026-12-17): crest_lines ridges within `near` of the sill's
     line whose lowest ground is no more than 5 cm below the sill's crest, so the pool cannot leave over them
     before it tops the sill. Coarsened like the sills (crest_coarsen). Returns a list of (n, 2) arrays."""
     from crest_lines import crest_lines
-    from shapely.geometry import LineString, Polygon
+    from shapely.geometry import LineString, Point, Polygon
     sills = channel_sills() if sills is None else sills
     if spacing is None:
         spacing = 0.8 * np.sqrt(4.0 * MESHES["coarse"] / np.sqrt(3.0))
@@ -193,9 +227,79 @@ def pool_rims(sills=None, near=15.0, width=20.0, prominence=0.3, min_length=15.0
                 continue
             k = np.argmax(en - st)
             if en[k] - st[k] >= min_length:
-                out.append(crest_coarsen(path[st[k]:en[k]], bed, spacing))
+                r = crest_coarsen(path[st[k]:en[k]], bed, spacing)
+                # meet the sill line only at its vertices: split the rim where it comes within `join` of the line,
+                # keep the pieces off it, and end each cut piece on the nearest sill vertex (no side-by-side lines)
+                sv = np.asarray(ln)
+                off_line = np.array([LineString(sv).distance(Point(p)) >= join for p in r])
+                lab = np.cumsum(np.r_[True, off_line[1:] != off_line[:-1]])
+                for g in np.unique(lab[off_line]):
+                    idx = np.flatnonzero(lab == g)
+                    piece = r[idx]
+                    if idx[0] > 0:
+                        piece = np.vstack([sv[np.argmin(np.hypot(*(sv - piece[0]).T))], piece])
+                    if idx[-1] < len(r) - 1:
+                        piece = np.vstack([piece, sv[np.argmin(np.hypot(*(sv - piece[-1]).T))]])
+                    for end in (0, -1):                     # an end within `join` of a sill vertex goes on to it
+                        dv = np.hypot(*(sv - piece[end]).T)
+                        if dv.min() < join:
+                            piece[end] = sv[np.argmin(dv)]
+                    if len(piece) >= 2 and LineString(piece).length >= min_length:
+                        out.append(piece)
                 break
     return out
+
+
+def crest_lines_of(mesh):
+    """The sill and rim lines of a mesh (not the lips): the lines whose edges stand on a crest."""
+    if mesh == "coarse_crest":
+        return [ln for *_, ln in channel_sills()]
+    if mesh in ("coarse_rim", "coarse_lip"):
+        sl = channel_sills()
+        return [ln for *_, ln in sl] + list(pool_rims(sl))
+    return []
+
+
+def crest_raise(domain, rows, widths, lines, bed, r=1.5, ds=0.05, tol=0.5):
+    """Set the crest heights of the sills explicitly (2026-12-17): on every edge that lies along one of `lines`
+    (both ends and the midpoint within `tol`), each sub-face bed becomes the higher of itself and the crest there,
+    the crest at a point being the highest ground within `r` either side of the edge, averaged over the sub-face.
+    rows (3n, nsub) unsorted, in order along the edge (vertex i+1 to i+2); widths the sub-faces' shares of the
+    edge (None: equal). Changed in place, the neighbour's row too (the same edge the other way). Returns the number
+    of edges raised and the mean raise of their sub-faces."""
+    from shapely.geometry import LineString, Point
+    nodes, tris = domain.nodes, domain.triangles
+    n, nsub = len(tris), rows.shape[1]
+    Ls = [LineString(l) for l in lines]
+    nb, ne = domain.neighbours.reshape(-1), domain.neighbour_edges.reshape(-1)
+    a = nodes[tris[:, [1, 2, 0]]].reshape(-1, 2)
+    b = nodes[tris[:, [2, 0, 1]]].reshape(-1, 2)
+    off = np.arange(-r, r + 1e-9, 0.25)
+    done, rise = 0, []
+    for e in range(3 * n):
+        if nb[e] >= 0 and nb[e] < e // 3:
+            continue
+        pts = (a[e], b[e], 0.5 * (a[e] + b[e]))
+        if not any(all(L.distance(Point(p)) <= tol for p in pts) for L in Ls):
+            continue
+        d = b[e] - a[e]; Le = np.hypot(*d); t = d / Le; nrm = np.array([-t[1], t[0]])
+        m = max(int(np.ceil(Le / ds)), nsub)
+        sv = (np.arange(m) + 0.5) / m
+        P = a[e] + sv[:, None] * d
+        crest = np.max([bed(P[:, 0] + o * nrm[0], P[:, 1] + o * nrm[1]) for o in off], axis=0)
+        w = np.full(nsub, 1.0 / nsub) if widths is None else widths[e]
+        cuts = np.r_[0, np.round(np.cumsum(w) * m).astype(int)]
+        new = rows[e].copy()
+        for j in range(nsub):
+            if cuts[j + 1] > cuts[j]:
+                new[j] = max(new[j], crest[cuts[j]:cuts[j + 1]].mean())
+        rise.append((new - rows[e]).mean())
+        rows[e] = new
+        if nb[e] >= 0:
+            o = 3 * nb[e] + ne[e]
+            rows[o] = np.maximum(rows[o], new[::-1])
+        done += 1
+    return done, (float(np.mean(rise)) if rise else 0.0)
 
 
 def build(mesh):
@@ -217,6 +321,26 @@ def build(mesh):
     if mesh == "coarse_rim":
         sl = channel_sills()
         lines = [ln.tolist() for *_, ln in sl] + [r.tolist() for r in pool_rims(sl)]
+        brk = anuga.clean_breaklines(lines, bounding_polygon=poly, gap=8.0, minimum_length=10.0)[0]
+    if mesh == "coarse_xs":
+        from shapely.geometry import LineString, Polygon
+        sl = channel_sills()
+        crest = [ln.tolist() for *_, ln in sl] + [r.tolist() for r in pool_rims(sl)]
+        tt = corridor()[2][:, :2]
+        s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(tt, axis=0).T))]
+        P = Polygon(poly).buffer(-10.0)
+        xs = []
+        for sv in np.arange(XS_STEP, s_[-1] - 10.0, XS_STEP):
+            p = np.array([np.interp(sv, s_, tt[:, 0]), np.interp(sv, s_, tt[:, 1])])
+            j = min(max(np.searchsorted(s_, sv), 1), len(tt) - 1)
+            tg = tt[j] - tt[j - 1]; tg /= np.hypot(*tg); nn = np.array([-tg[1], tg[0]])
+            gx = LineString([p - 80.0 * nn, p + 80.0 * nn]).intersection(P)
+            if gx.geom_type == "LineString" and min(LineString(c).distance(gx) for c in crest) > 10.0:
+                xs.append([list(c) for c in gx.coords])
+        brk = anuga.clean_breaklines(crest + xs, bounding_polygon=poly, gap=8.0, minimum_length=10.0)[0]
+    if mesh == "coarse_lip":
+        sl = channel_sills()
+        lines = [ln.tolist() for *_, ln in sl] + [r.tolist() for r in pool_rims(sl)] + [ln.tolist() for *_, ln in drop_lips()]
         brk = anuga.clean_breaklines(lines, bounding_polygon=poly, gap=8.0, minimum_length=10.0)[0]
     d = anuga.create_domain_from_regions(poly, tags, maximum_triangle_area=MESHES[mesh], poly_geo_reference=g, mesh_geo_reference=g,
                                          breaklines=brk)
@@ -364,7 +488,14 @@ def cmd_run(args):
             from ditch_plane import cell_samples
             zsub, nsub = cell_samples(nodes, tris, bed, man, args.samples)
             tables = SubgridTables(zsub, area, nsub)
-            ez, ein = edge_subface_beds(domain, tables, 16, bed, ds=0.1, manning=man)
+            ez, ein = edge_subface_beds(domain, tables, 16, bed, ds=0.1, manning=man, sort=args.crest_raise <= 0.0)
+            if args.crest_raise > 0.0:
+                ne_, rr = crest_raise(domain, ez, None, crest_lines_of(args.mesh), bed, r=args.crest_raise)
+                order = np.argsort(ez, axis=1)
+                ez = np.ascontiguousarray(np.take_along_axis(ez, order, axis=1))
+                ein = np.ascontiguousarray(np.take_along_axis(ein, order, axis=1))
+                info.update(crest_edges=ne_, crest_rise=rr)
+                print(f"==> crest heights set on {ne_} edges (sub-faces raised {rr:.3f} m on average)", flush=True)
         else:
             import mixed_cells
             from valley_mixed import identity_tensor
@@ -388,6 +519,10 @@ def cmd_run(args):
             zsub, nsub = mixed_cells.planar_samples(nodes, tris, bed, man, args.samples, plane)
             tables = SubgridTables(zsub, area, nsub)
             ez, ein, ew = mixed_cells.edge_rows_breaks(domain, tables, bed, man, 16, clamp=~pl)
+            if args.crest_raise > 0.0:
+                ne_, rr = crest_raise(domain, ez, ew, crest_lines_of(args.mesh), bed, r=args.crest_raise)
+                info.update(crest_edges=ne_, crest_rise=rr)
+                print(f"==> crest heights set on {ne_} edges (sub-faces raised {rr:.3f} m on average)", flush=True)
             tables.tlev, tables.tR = identity_tensor(tables)
             tables = mixed_cells.tilt_tables(tables, nodes, tris, bed, man, plane, args.samples, planar=pl)
             tables.alpha[:] = 0.0
@@ -443,6 +578,8 @@ def main():
     r.add_argument("--mode", default=None); r.add_argument("--name", default=None)
     r.add_argument("--plane-rule", choices=["stream", "fit", "bends"], default="stream", help="planar: stream planes within 60 m of the 5 ha stream (default), "
                    "every cell's plane fitted to its ground, or stream planes with the cells on bends one level")
+    r.add_argument("--crest-raise", type=float, default=0.0, help="set the sills' crest heights explicitly: sub-faces of the "
+                   "edges on sill and rim lines raised to the highest ground within this many m across (0: off)")
     r.add_argument("--nscale", type=float, default=1.0, help="Manning's n times this (a check on the losses the coarse cells miss)")
     r.add_argument("--fixed-alpha", type=float, default=None, help="planar: hold alpha at this value (a check on the tilt rule)")
     args = ap.parse_args()
