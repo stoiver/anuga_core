@@ -34,6 +34,7 @@ ORIGIN = np.array([306000.0, 6194700.0])
 D_TOP, D_FOOT = 5240.0, 4915.0                  # drainage distance of the reach's ends (m to the outlet)
 HALF = 70.0                                     # half width of the corridor
 MESHES = {"coarse": 250.0, "coarse2": 500.0, "fine1": 1.0, "fine2": 2.0}     # largest triangle area, m2
+MESHES["coarse_ctrl"] = 250.0       # wider control detection (channel_controls): small riffles, constrictions, lips, rims
 MESHES["coarse_xs"] = 250.0         # coarse_rim plus a straight cross-section line every XS_STEP m down the creek (a test)
 XS_STEP = 20.0
 MESHES["coarse_lip"] = 250.0        # coarse_rim plus an edge on each drop's lip (drop_lips)
@@ -250,10 +251,55 @@ def pool_rims(sills=None, near=15.0, width=20.0, prominence=0.3, min_length=15.0
     return out
 
 
+def channel_controls(rise=0.05, narrow=0.6, dh=1.0, half=60.0, step=0.5):
+    """Wider control detection (2026-12-17), from the DEM alone, along the smoothed thalweg every 1 m:
+      riffles        as channel_sills with a smaller rise (default 0.05 m): returned through channel_sills
+      constrictions  the width of the section below (bed + dh), counting the ground connected to the thalweg,
+                     is a local minimum within 7 m each way and less than `narrow` of the widest within 30 m
+                     upstream, and the point is not in a pool (no bed more than 0.15 m above its own in the 40 m
+                     downstream). A straight line across the section's width there.
+    Returns (riffles, constrictions), the latter [(s, width, line)]."""
+    from shapely.geometry import LineString, Polygon
+    bed, _ = ground()
+    Pg = Polygon(corridor()[0]).buffer(-10.0)
+    tt = corridor()[2][:, :2]
+    s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(tt, axis=0).T))]
+    S = np.arange(0.0, s_[-1], 1.0)
+    P = np.c_[np.interp(S, s_, tt[:, 0]), np.interp(S, s_, tt[:, 1])]
+    T = np.gradient(P, axis=0); T /= np.hypot(*T.T)[:, None]
+    N = np.c_[-T[:, 1], T[:, 0]]
+    zl = np.array([bed(P[i, 0] + np.arange(-10.0, 10.5) * N[i, 0], P[i, 1] + np.arange(-10.0, 10.5) * N[i, 1]).min() for i in range(len(S))])
+    off = np.arange(-half, half + 1e-9, step)
+    W, ends = np.zeros(len(S)), []
+    for i in range(len(S)):
+        z = bed(P[i, 0] + off * N[i, 0], P[i, 1] + off * N[i, 1])
+        c = np.argmin(np.where(np.abs(off) <= 10.0, z, 1e9))
+        wet = z < zl[i] + dh
+        a_, b_ = c, c
+        while a_ > 0 and wet[a_ - 1]: a_ -= 1
+        while b_ < len(off) - 1 and wet[b_ + 1]: b_ += 1
+        W[i] = (b_ - a_ + 1) * step
+        ends.append((P[i] + off[a_] * N[i], P[i] + off[b_] * N[i]))
+    out = []
+    for i in range(len(S)):
+        up = W[max(0, i - 30):i + 1].max()
+        pool = zl[i] < zl[i:i + 41].max() - 0.15                  # higher bed downstream: a sill holds it
+        if W[i] == W[max(0, i - 7):i + 8].min() and W[i] < narrow * up and not pool:
+            if out and S[i] - out[-1][0] < 15.0:
+                continue
+            g = LineString(ends[i]).intersection(Pg)
+            if g.geom_type == "LineString" and g.length > 4.0:
+                out.append((float(S[i]), float(W[i]), np.array(g.coords)))
+    return channel_sills(rise=rise), out
+
+
 def crest_lines_of(mesh):
     """The sill and rim lines of a mesh (not the lips): the lines whose edges stand on a crest."""
     if mesh == "coarse_crest":
         return [ln for *_, ln in channel_sills()]
+    if mesh == "coarse_ctrl":
+        sl = channel_controls()[0]
+        return [ln for *_, ln in sl] + list(pool_rims(sl))
     if mesh in ("coarse_rim", "coarse_lip"):
         sl = channel_sills()
         return [ln for *_, ln in sl] + list(pool_rims(sl))
@@ -321,6 +367,11 @@ def build(mesh):
     if mesh == "coarse_rim":
         sl = channel_sills()
         lines = [ln.tolist() for *_, ln in sl] + [r.tolist() for r in pool_rims(sl)]
+        brk = anuga.clean_breaklines(lines, bounding_polygon=poly, gap=8.0, minimum_length=10.0)[0]
+    if mesh == "coarse_ctrl":
+        sl, cons = channel_controls()
+        lines = [ln.tolist() for *_, ln in sl] + [r.tolist() for r in pool_rims(sl)] + [ln.tolist() for *_, ln in drop_lips()] \
+            + [ln.tolist() for *_, ln in cons]
         brk = anuga.clean_breaklines(lines, bounding_polygon=poly, gap=8.0, minimum_length=10.0)[0]
     if mesh == "coarse_xs":
         from shapely.geometry import LineString, Polygon
@@ -456,7 +507,10 @@ def cmd_run(args):
         s_ = np.linspace(0.0, 1.0, int(np.hypot(*(b_ - a_)) / 0.5) + 2)[:, None]
         q_ = a_ + s_ * (b_ - a_)
         zfoot = min(zfoot, float(bed(q_[:, 0], q_[:, 1]).min()))
-    outlet = anuga.Transmissive_n_momentum_zero_t_momentum_set_stage_boundary(domain, lambda tt: zfoot - 2.0)
+    if args.outlet == "normal":                          # uniform flow at the edge's depth on the creek's slope near the foot
+        outlet = anuga.Normal_depth_boundary(domain, slope=args.outlet_slope)
+    else:                                                # free outfall: the stage outside 2 m below the lowest ground
+        outlet = anuga.Transmissive_n_momentum_zero_t_momentum_set_stage_boundary(domain, lambda tt: zfoot - 2.0)
     domain.set_boundary({"wall": anuga.Reflective_boundary(domain), "outlet": outlet})
     domain.set_low_froude(1)
     domain.set_tangential_upwind(True)
@@ -580,6 +634,10 @@ def main():
                    "every cell's plane fitted to its ground, or stream planes with the cells on bends one level")
     r.add_argument("--crest-raise", type=float, default=0.0, help="set the sills' crest heights explicitly: sub-faces of the "
                    "edges on sill and rim lines raised to the highest ground within this many m across (0: off)")
+    r.add_argument("--outlet", choices=["free", "normal"], default="free", help="outlet boundary: free outfall (default) or "
+                   "Normal_depth_boundary on --outlet-slope")
+    r.add_argument("--outlet-slope", type=float, default=0.035, help="slope of the normal-depth outlet (the bed falls ~0.035 "
+                   "over the last 30 m of the creek)")
     r.add_argument("--nscale", type=float, default=1.0, help="Manning's n times this (a check on the losses the coarse cells miss)")
     r.add_argument("--fixed-alpha", type=float, default=None, help="planar: hold alpha at this value (a check on the tilt rule)")
     args = ap.parse_args()
