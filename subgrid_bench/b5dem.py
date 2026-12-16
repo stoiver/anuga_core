@@ -34,6 +34,7 @@ ORIGIN = np.array([306000.0, 6194700.0])
 D_TOP, D_FOOT = 5240.0, 4915.0                  # drainage distance of the reach's ends (m to the outlet)
 HALF = 70.0                                     # half width of the corridor
 MESHES = {"coarse": 250.0, "coarse2": 500.0, "fine1": 1.0, "fine2": 2.0}     # largest triangle area, m2
+MESHES["coarse_crest"] = 250.0      # coarse, with cell edges on the sill crests found by channel_sills()
 MESHES["coarse_sills"] = 250.0      # coarse, with cell edges along the controls: the drop's lip and the two sills (b5dem_diag.py's profile)
 SILLS = (72.0, 117.0, 236.0)        # distance down the smoothed thalweg, m
 
@@ -98,6 +99,68 @@ def corridor():
     return xy.tolist(), tags, np.c_[np.asarray(line.coords), np.zeros(len(line.coords))]
 
 
+def crest_coarsen(path, bed, spacing, drop=0.05, ds=0.5):
+    """A crest line at the mesh's resolution (2026-12-17): from the 1 m crest path keep as few vertices as
+    possible, segments up to `spacing` long, such that the ground along each straight segment never falls more
+    than `drop` below the lowest ground of the path it replaces. An edge on the coarse line then stands on the
+    crest, and the mesh has no small cells on the wiggles of a 1 m line."""
+    from shapely.geometry import LineString
+    path = np.asarray(path, float)
+    sp = np.r_[0.0, np.cumsum(np.hypot(*np.diff(path, axis=0).T))]
+    zp = bed(*path.T)
+    keep, i = [0], 0
+    while i < len(path) - 1:
+        best = i + 1
+        for j in range(i + 2, len(path)):
+            if sp[j] - sp[i] > spacing:
+                break
+            seg = LineString([path[i], path[j]])
+            q = np.array([seg.interpolate(t).coords[0] for t in np.arange(0.0, seg.length + 1e-9, ds)])
+            if bed(*q.T).min() >= zp[i:j + 1].min() - drop:
+                best = j
+        keep.append(best)
+        i = best
+    return path[keep]
+
+
+def channel_sills(rise=0.3, upstream=40.0, half=30.0, reach=8.0, spacing=None):
+    """Sills across the creek, found from the DEM alone (2026-12-17). Along the smoothed thalweg, every 1 m, the
+    lowest bed within 10 m across it; a sill is a point that is the highest of this bed within 7 m each way and
+    stands `rise` above the lowest bed within `upstream` upstream (a pool behind it). A line square to the thalweg,
+    `half` each way, is moved on to the crest by dtm_lines.snap_to_crest (1 m vertices) and then coarsened to the
+    mesh's edge length (crest_coarsen; spacing, default 0.8 of an equilateral edge of the coarse cell area).
+    Returns [(s, crest, rise, line)]."""
+    if spacing is None:
+        spacing = 0.8 * np.sqrt(4.0 * MESHES["coarse"] / np.sqrt(3.0))
+    import dtm_lines
+    from shapely.geometry import LineString
+    bed, _ = ground()
+    tt = corridor()[2][:, :2]
+    s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(tt, axis=0).T))]
+    S = np.arange(0.0, s_[-1], 1.0)
+    P = np.c_[np.interp(S, s_, tt[:, 0]), np.interp(S, s_, tt[:, 1])]
+    T = np.gradient(P, axis=0); T /= np.hypot(*T.T)[:, None]
+    N = np.c_[-T[:, 1], T[:, 0]]
+    off = np.arange(-10.0, 10.5, 1.0)
+    zl = np.array([bed(P[i, 0] + off * N[i, 0], P[i, 1] + off * N[i, 1]).min() for i in range(len(S))])
+    x0, y0 = P.min(0) - 80.0
+    nx, ny = (np.ptp(P, 0) + 160.0).astype(int)
+    X, Y = np.meshgrid(x0 + np.arange(nx) + 0.5, y0 + np.arange(ny) + 0.5)
+    Z = bed(X.ravel(), Y.ravel()).reshape(X.shape)
+    out = []
+    for i in range(len(S)):
+        up = zl[max(0, i - int(upstream)):i + 1].min()
+        if zl[i] - up >= rise and zl[i] == zl[max(0, i - 7):i + 8].max():
+            seed = np.array([P[i] + o * N[i] for o in np.arange(-half, half + 0.1, 1.0)])
+            ln = dtm_lines.snap_to_crest(Z, 1.0, (x0, y0), seed, reach=reach, window=1.0, smooth=5)[0]
+            ln = np.array(LineString(ln).simplify(0.01).coords)          # drop repeated points only
+            zon = bed(*ln.T)                                             # trim the ends that fall below the crest: not a sill
+            ok = np.flatnonzero(zon >= zl[i] - 0.05)
+            ln = ln[ok[0]:ok[-1] + 1]
+            out.append((float(S[i]), float(zl[i]), float(zl[i] - up), crest_coarsen(ln, bed, spacing)))
+    return out
+
+
 def build(mesh):
     import anuga
     poly, tags, _ = corridor()
@@ -112,6 +175,8 @@ def build(mesh):
             j = min(np.searchsorted(s_, sv), len(tt) - 1)
             tg = tt[j] - tt[j - 1]; tg /= np.hypot(*tg); nn = np.array([-tg[1], tg[0]])
             brk.append([list(p - 60.0 * nn), list(p + 60.0 * nn)])
+    if mesh == "coarse_crest":
+        brk = [ln.tolist() for *_, ln in channel_sills()]
     d = anuga.create_domain_from_regions(poly, tags, maximum_triangle_area=MESHES[mesh], poly_geo_reference=g, mesh_geo_reference=g,
                                          breaklines=brk)
     assert abs(d.geo_reference.get_xllcorner()) + abs(d.geo_reference.get_yllcorner()) == 0.0
