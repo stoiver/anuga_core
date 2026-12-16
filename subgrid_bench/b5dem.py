@@ -34,6 +34,7 @@ ORIGIN = np.array([306000.0, 6194700.0])
 D_TOP, D_FOOT = 5240.0, 4915.0                  # drainage distance of the reach's ends (m to the outlet)
 HALF = 70.0                                     # half width of the corridor
 MESHES = {"coarse": 250.0, "coarse2": 500.0, "fine1": 1.0, "fine2": 2.0}     # largest triangle area, m2
+MESHES["coarse_rim"] = 250.0        # coarse_crest plus the ridges that hold each sill's pool from the side (pool_rims)
 MESHES["coarse_crest"] = 250.0      # coarse, with cell edges on the sill crests found by channel_sills()
 MESHES["coarse_sills"] = 250.0      # coarse, with cell edges along the controls: the drop's lip and the two sills (b5dem_diag.py's profile)
 SILLS = (72.0, 117.0, 236.0)        # distance down the smoothed thalweg, m
@@ -161,6 +162,42 @@ def channel_sills(rise=0.3, upstream=40.0, half=30.0, reach=8.0, spacing=None):
     return out
 
 
+def pool_rims(sills=None, near=15.0, width=20.0, prominence=0.3, min_length=15.0, spacing=None):
+    """Ridges that hold a sill's pool from the side (2026-12-17): crest_lines ridges within `near` of the sill's
+    line whose lowest ground is no more than 5 cm below the sill's crest, so the pool cannot leave over them
+    before it tops the sill. Coarsened like the sills (crest_coarsen). Returns a list of (n, 2) arrays."""
+    from crest_lines import crest_lines
+    from shapely.geometry import LineString, Polygon
+    sills = channel_sills() if sills is None else sills
+    if spacing is None:
+        spacing = 0.8 * np.sqrt(4.0 * MESHES["coarse"] / np.sqrt(3.0))
+    bed, _ = ground()
+    P = Polygon(corridor()[0])
+    x0, y0, x1, y1 = np.floor(P.bounds)
+    X, Y = np.meshgrid(np.arange(x0, x1) + 0.5, np.arange(y0, y1) + 0.5)
+    Z = bed(X.ravel(), Y.ravel()).reshape(X.shape)
+    out = []
+    for c in crest_lines(Z, 1.0, width=width, prominence=prominence, min_length=min_length, tol=1.0, origin=(x0, y0)):
+        L = LineString(c)
+        if not P.contains(L):
+            continue
+        path = np.array([L.interpolate(t).coords[0] for t in np.arange(0.0, L.length + 1e-9, 1.0)])
+        zp = bed(*path.T)
+        for _, crest, _, ln in sills:
+            if LineString(ln).distance(L) > near:
+                continue
+            # the longest stretch of the ridge that stands on or above the sill's crest
+            ok = np.r_[False, zp >= crest - 0.05, False].astype(int)
+            st, en = np.flatnonzero(np.diff(ok) == 1), np.flatnonzero(np.diff(ok) == -1)
+            if len(st) == 0:
+                continue
+            k = np.argmax(en - st)
+            if en[k] - st[k] >= min_length:
+                out.append(crest_coarsen(path[st[k]:en[k]], bed, spacing))
+                break
+    return out
+
+
 def build(mesh):
     import anuga
     poly, tags, _ = corridor()
@@ -177,6 +214,10 @@ def build(mesh):
             brk.append([list(p - 60.0 * nn), list(p + 60.0 * nn)])
     if mesh == "coarse_crest":
         brk = [ln.tolist() for *_, ln in channel_sills()]
+    if mesh == "coarse_rim":
+        sl = channel_sills()
+        lines = [ln.tolist() for *_, ln in sl] + [r.tolist() for r in pool_rims(sl)]
+        brk = anuga.clean_breaklines(lines, bounding_polygon=poly, gap=8.0, minimum_length=10.0)[0]
     d = anuga.create_domain_from_regions(poly, tags, maximum_triangle_area=MESHES[mesh], poly_geo_reference=g, mesh_geo_reference=g,
                                          breaklines=brk)
     assert abs(d.geo_reference.get_xllcorner()) + abs(d.geo_reference.get_yllcorner()) == 0.0
