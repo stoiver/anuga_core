@@ -34,6 +34,8 @@ ORIGIN = np.array([306000.0, 6194700.0])
 D_TOP, D_FOOT = 5240.0, 4915.0                  # drainage distance of the reach's ends (m to the outlet)
 HALF = 70.0                                     # half width of the corridor
 MESHES = {"coarse": 250.0, "coarse2": 500.0, "fine1": 1.0, "fine2": 2.0}     # largest triangle area, m2
+MESHES["coarse_sills"] = 250.0      # coarse, with cell edges along the controls: the drop's lip and the two sills (b5dem_diag.py's profile)
+SILLS = (72.0, 117.0, 236.0)        # distance down the smoothed thalweg, m
 
 
 def rasters():
@@ -100,7 +102,18 @@ def build(mesh):
     import anuga
     poly, tags, _ = corridor()
     g = anuga.Geo_reference(56, 0.0, 0.0)                # keep the local frame (the default moves the origin to the polygon's corner)
-    d = anuga.create_domain_from_regions(poly, tags, maximum_triangle_area=MESHES[mesh], poly_geo_reference=g, mesh_geo_reference=g)
+    brk = None
+    if mesh == "coarse_sills":                          # a line square to the thalweg across each control, 60 m each way
+        tt = corridor()[2][:, :2]
+        s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(tt, axis=0).T))]
+        brk = []
+        for sv in SILLS:
+            p = np.array([np.interp(sv, s_, tt[:, 0]), np.interp(sv, s_, tt[:, 1])])
+            j = min(np.searchsorted(s_, sv), len(tt) - 1)
+            tg = tt[j] - tt[j - 1]; tg /= np.hypot(*tg); nn = np.array([-tg[1], tg[0]])
+            brk.append([list(p - 60.0 * nn), list(p + 60.0 * nn)])
+    d = anuga.create_domain_from_regions(poly, tags, maximum_triangle_area=MESHES[mesh], poly_geo_reference=g, mesh_geo_reference=g,
+                                         breaklines=brk)
     assert abs(d.geo_reference.get_xllcorner()) + abs(d.geo_reference.get_yllcorner()) == 0.0
     return d
 
@@ -195,7 +208,8 @@ def cmd_run(args):
     name = args.name or f"{args.solver}_{args.mesh}"
     outdir = OUT / name
     outdir.mkdir(parents=True, exist_ok=True)
-    bed, man = ground()
+    bed, man0 = ground()
+    man = (lambda xx, yy: args.nscale * man0(xx, yy)) if args.nscale != 1.0 else man0    # a check: the coarse cells' roughness scaled
     domain = build(args.mesh)
     rep = quality(domain)
     assert rep["under_20"] == 0, "sliver cells: look at the mesh first"
@@ -250,14 +264,29 @@ def cmd_run(args):
             from valley_mixed import identity_tensor
             mixed_cells.TILT_OVER = int(os.environ.get("TILT_OVER", "16"))
             plane_c, plane, near, slope = stream_planes(cen, nodes, tris, bed)
-            info.update(stream_planes=int(near.sum()), tilt_over=mixed_cells.TILT_OVER)
+            info.update(stream_planes=int(near.sum()), tilt_over=mixed_cells.TILT_OVER, plane_rule=args.plane_rule)
             pl = np.ones(n, bool)
+            if args.plane_rule == "fit":                # every cell's plane fitted to its own ground
+                plane_c, plane = mixed_cells.fit_planes(nodes, tris, bed)
+            elif args.plane_rule == "bends":            # one level where the creek turns more than 30 degrees within +-20 m
+                from scipy.spatial import cKDTree
+                tt = corridor()[2][:, :2]
+                hd = np.arctan2(*np.gradient(tt, axis=0)[:, ::-1].T)
+                s_ = np.r_[0.0, np.cumsum(np.hypot(*np.diff(tt, axis=0).T))]
+                turn = np.array([np.ptp(np.unwrap(hd[np.abs(s_ - s_[i]) <= 20.0])) for i in range(len(tt))])
+                j = cKDTree(tt).query(cen)[1]
+                pl = ~(near & (np.degrees(turn[j]) > 30.0))
+                plane = np.where(pl[:, None], plane, 0.0)
+                info.update(bend_cells=int((~pl).sum()))
+                print(f"==> bends: {int((~pl).sum())} cells on bends kept one level", flush=True)
             zsub, nsub = mixed_cells.planar_samples(nodes, tris, bed, man, args.samples, plane)
             tables = SubgridTables(zsub, area, nsub)
             ez, ein, ew = mixed_cells.edge_rows_breaks(domain, tables, bed, man, 16, clamp=~pl)
             tables.tlev, tables.tR = identity_tensor(tables)
             tables = mixed_cells.tilt_tables(tables, nodes, tris, bed, man, plane, args.samples, planar=pl)
             tables.alpha[:] = 0.0
+            if args.fixed_alpha is not None:
+                tables.fixed = args.fixed_alpha
             vt = True
         op = Subgrid_storage_operator(domain, tables, cap_min_fraction=0.0, cfl=0.5, conveyance_friction=True, edge_z=ez,
                                       cap_exponent=0.0, drain_limiter=True, edge_invn=ein, tensor=False, tensor_form="flow")
@@ -306,6 +335,10 @@ def main():
     r.add_argument("--q", type=float, nargs="+", default=[5.0, 15.0, 35.0]); r.add_argument("--hold", type=float, default=1200.0)
     r.add_argument("--yieldstep", type=float, default=10.0); r.add_argument("--samples", type=int, default=32)
     r.add_argument("--mode", default=None); r.add_argument("--name", default=None)
+    r.add_argument("--plane-rule", choices=["stream", "fit", "bends"], default="stream", help="planar: stream planes within 60 m of the 5 ha stream (default), "
+                   "every cell's plane fitted to its ground, or stream planes with the cells on bends one level")
+    r.add_argument("--nscale", type=float, default=1.0, help="Manning's n times this (a check on the losses the coarse cells miss)")
+    r.add_argument("--fixed-alpha", type=float, default=None, help="planar: hold alpha at this value (a check on the tilt rule)")
     args = ap.parse_args()
     (cmd_mesh if args.cmd == "mesh" else cmd_run)(args)
 
