@@ -39,13 +39,13 @@ Quick comparison
      - 2
      - 1.0
      - 1.0 (full)
-     - **General-purpose choice — robust and accurate**
+     - Well tested alternative to the default; two flux calls per step
    * - ``DE_ader2``
      - 2nd
      - 1
      - 0.95
      - 1.0 (full)
-     - DE1 accuracy at about DE0's cost (ADER predictor); **planned default for ANUGA 5.0**
+     - **The default.** DE1 accuracy at about DE0's cost (ADER predictor)
    * - ``DE2``
      - 3rd
      - 3
@@ -56,11 +56,15 @@ Quick comparison
 Recommendation
 --------------
 
-* **Start with DE1.** It is 2nd-order in both space and time, uses the full
-  slope limiter, and is the most widely validated algorithm in ANUGA.  It is
-  roughly half the speed of DE0 (two flux evaluations per step), but produces
-  materially better results in flows with steep gradients, bores, or rapidly
-  varying inundation fronts.
+* **Start with DE_ader2, the default.** It is 2nd-order in both space and time
+  and uses the full slope limiter, like DE1, but needs only one flux call per
+  timestep, like DE0.  It does this with an ADER Cauchy–Kovalewski predictor.
+  The first timestep is a plain Euler step that establishes the CFL timestep;
+  from the second step onwards it runs at full 2nd-order accuracy.
+
+* **DE1 is the well tested alternative.** It has the same order of accuracy,
+  and it is the algorithm to use to compare with existing DE1 results.  It
+  takes two flux evaluations per step, so it is slower than DE_ader2.
 
 * **Use DE0 when speed matters more than temporal accuracy.** It is
   approximately twice as fast as DE1 per simulated second, but uses a more
@@ -89,8 +93,7 @@ Recommendation
 
   .. warning::
 
-     **DE0 can go unstable in still water.**  ANUGA uses DE0 if a script does
-     not choose an algorithm.  On some meshes a very small disturbance
+     **DE0 can go unstable in still water.**  On some meshes a very small disturbance
      (1 × 10\ :sup:`−8` m) of a lake at rest then grows until the run blows
      up.  It happens in narrow channels two or three cells wide, and also over
      a flat bed on the mesh made by ``rectangular``.  Lowering the CFL factor
@@ -114,25 +117,19 @@ Recommendation
      ``DE_ader2`` are for: they pair β = 1.0 with a second-order time
      integrator that can carry it.
 
-* **DE_ader2 is the future default.** It achieves the same 2nd-order temporal
-  accuracy as DE1 but requires only one flux call per timestep (the same as
-  DE0) by using an ADER Cauchy–Kovalewski predictor.  The first timestep
-  bootstraps with a plain Euler step to establish the initial CFL dt; from the
-  second step onwards it runs at full 2nd-order accuracy.  It is still
-  being validated across the full range of ANUGA's test cases, so DE1 remains
-  the safer choice for critical production work at present.
-
 * **Avoid DE2 in routine use.** The SSP-RK3 scheme adds a third flux call per
   step (50% more expensive than DE1) for only marginal accuracy gains in the
   smooth-solution regime typical of shallow water problems.  Reserve it for
   specialised studies where 3rd-order temporal accuracy is demonstrably needed.
 
 If a script does not choose an algorithm
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+----------------------------------------
 
-ANUGA then uses ``flow_algorithm`` in ``anuga/config.py``, which is DE0.  This is
-planned to change to DE_ader2 in ANUGA 5.0, and the results of such a script will
-then change.  To keep a script on DE0, name it, before any other solver setting:
+ANUGA then uses DE_ader2.  Earlier versions used DE0, so the results of such a
+script change: waves lose less height as they travel, still water stays still,
+and the minimum allowed height is 1 × 10\ :sup:`−5` m, not
+1 × 10\ :sup:`−12` m.  To get the earlier behaviour back, call this before any
+other solver setting:
 
 .. code-block:: python
 

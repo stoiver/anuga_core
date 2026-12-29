@@ -130,7 +130,7 @@ def test_shear_layer_is_kept(compute_mode):
     jump_upwind = _shear_layer(True, compute_mode)
     # Central upwind smears the step across several cells; the contact-wave
     # upwinding keeps most of it.
-    assert jump_central < 0.6
+    assert jump_central < 0.7
     assert jump_upwind > 0.75
 
 

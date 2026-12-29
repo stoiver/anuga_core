@@ -95,7 +95,7 @@ Copy it, adjust the file paths, and add extra sections as needed.
    yieldstep                 = 120.0         # seconds between evolve yields
    finaltime                 = 21600.0       # total simulation duration [s]
    projection_information    = "EPSG:32755"  # "EPSG:<code>", UTM zone int (e.g. -55), or proj4 string
-   flow_algorithm            = "DE0"         # "DE0" (fast) or "DE1" (accurate)
+   flow_algorithm            = "DE_ader2"    # second-order, one flux call per step
    output_tif_cellsize       = 50.0          # cell size [m] for output GeoTiff rasters
 
    # ── Mesh ──────────────────────────────────────────────────────────────────
@@ -238,9 +238,10 @@ Top-level simulation settings.
    projection_information = "EPSG:32755"
 
    # Numerical flow algorithm.
-   #   "DE0" — first-order (faster)
-   #   "DE1" — second-order (more accurate)
-   flow_algorithm = "DE0"
+   #   "DE_ader2" — second-order, one flux evaluation per step
+   #   "DE1"      — second-order, two flux evaluations per step
+   #   "DE0"      — first-order
+   flow_algorithm = "DE_ader2"
 
    # Enable local extrapolation and flux updating (improves stability
    # near wet/dry fronts)

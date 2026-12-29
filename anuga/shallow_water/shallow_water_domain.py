@@ -5088,7 +5088,7 @@ A sediment fraction is a tracer -- so it is transported by the machinery of
            DE_ader2
 
         With no argument the default is used: flow_algorithm in
-        anuga/config.py, which is DE0.
+        anuga/config.py, which is DE_ader2.
 
         This resets the other solver settings, including low_froude and
         tangential upwinding, to their defaults, so call it before

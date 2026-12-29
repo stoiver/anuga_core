@@ -135,8 +135,8 @@ The GPU backend supports the DE (discontinuous elevation) solver family only.
 | ``'1_5'``, etc.   | ✗ CPU only      |
 +-------------------+-----------------+
 
-Use ``domain.set_flow_algorithm('DE0')`` (default) or ``'DE1'``/``'DE2'`` for
-GPU-accelerated runs.
+The default, ``'DE_ader2'``, runs on the GPU; so do ``'DE0'``, ``'DE1'`` and
+``'DE2'``.
 
 
 Supported operators
@@ -271,7 +271,8 @@ Checking the build and device
 Performance tips
 -----------------
 
-1. **Use DE0 or DE1.**  The DE2 (SSP-RK3) scheme does 3× the kernel work per
+1. **Use DE_ader2, the default.**  It needs one flux evaluation per timestep
+   where DE1 needs two.  The DE2 (SSP-RK3) scheme does 3× the kernel work per
    timestep in exchange for higher accuracy; only use it if accuracy requires it.
 
 2. **Minimise CPU fractional-step operators.**  Each CPU operator adds a

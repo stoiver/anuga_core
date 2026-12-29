@@ -146,7 +146,8 @@ euler_startup_steps = 10
 #flow_algorithm = '2.5'  # 3rd order TVD scheme and more aggressive piecewise linear spatial reconstruction
 #flow_algorithm = 'tsunami' # 2nd order space and time, well balanced inc at wet-dry fronts, porosity-type alg
 # The one a Domain uses if set_flow_algorithm is not called
-flow_algorithm = 'DE0' # 1st order time 2nd order space, discontinuous elevation, well balanced + better shallow flows than 'tsunami'
+flow_algorithm = 'DE_ader2' # 2nd order space and time with one flux evaluation per step (ADER-2), discontinuous elevation, well balanced
+#flow_algorithm = 'DE0' # 1st order time 2nd order space, discontinuous elevation, well balanced. The default before DE_ader2
 #flow_algorithm = 'DE1' # 2nd order space and time, discontinuous elevation, well balanced + better shallow flows than 'tsunami'
 
 

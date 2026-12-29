@@ -14,22 +14,20 @@ def _make_domain():
 
 class Test_default_flow_algorithm(unittest.TestCase):
 
-    def test_default_is_DE0(self):
+    def test_default_is_DE_ader2(self):
         domain = _make_domain()
-        self.assertEqual(domain.get_flow_algorithm(), 'DE0')
-        self.assertEqual(domain.get_timestepping_method(), 'euler')
+        self.assertEqual(domain.get_flow_algorithm(), 'DE_ader2')
+        self.assertEqual(domain.get_timestepping_method(), 'ader2')
 
     def test_DE_ader2_cfl(self):
         """0.95: still water in a narrow channel goes unstable just above 1."""
-        domain = _make_domain()
-        domain.set_flow_algorithm('DE_ader2')
-        self.assertAlmostEqual(domain.get_cfl(), 0.95)
+        self.assertAlmostEqual(_make_domain().get_cfl(), 0.95)
 
     def test_no_argument_restores_the_default(self):
         domain = _make_domain()
-        domain.set_flow_algorithm('DE1')
+        domain.set_flow_algorithm('DE0')
         domain.set_flow_algorithm()
-        self.assertEqual(domain.get_flow_algorithm(), 'DE0')
+        self.assertEqual(domain.get_flow_algorithm(), 'DE_ader2')
 
     def test_config_sets_the_default(self):
         with unittest.mock.patch('anuga.config.flow_algorithm', 'DE1'):

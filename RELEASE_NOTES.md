@@ -1,16 +1,18 @@
 # Unreleased
 
-## Coming in ANUGA 5.0
+## Changes in results
 
-* The default flow algorithm is planned to change from `DE0` to `DE_ader2`
-  (#610), which will change the results of scripts that do not choose one. To
-  keep such a script on `DE0`, call this before any other solver setting:
+* **The default flow algorithm is now `DE_ader2`; it was `DE0`** (#610). A script
+  that does not call `domain.set_flow_algorithm` gives different results.
+  `DE_ader2` is second order in time and still needs one flux evaluation per
+  step. On the deep-water wave case it keeps 99% of the wave height where `DE0`
+  keeps 76%, and still water stays still in narrow channels where `DE0` could
+  go unstable (#548). The minimum allowed height goes from 1e-12 m to 1e-5 m.
+  To keep the old behaviour, call this before any other solver setting:
 
   ```python
   domain.set_flow_algorithm('DE0')
   ```
-
-## Changes in results
 
 * `DE_ader2` now has a CFL factor of 0.95; it was 1.0. This leaves a margin below
   the point, just above 1.0, where small disturbances of still water start to
@@ -29,8 +31,8 @@
 
 ## Changes
 
-* `flow_algorithm` in `anuga/config.py` now sets the default flow algorithm, still
-  `DE0`. Before, it was not read.
+* `flow_algorithm` in `anuga/config.py` now sets the default flow algorithm.
+  Before, it was not read.
 
 ## Fixes
 

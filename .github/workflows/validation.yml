@@ -13,7 +13,7 @@
 # 180 minute limit, and DE2 did not finish; a shard takes under an hour.
 #
 # Runs on Linux only, one Python, both long-lived branches with DE1. develop
-# is also run with DE_ader2, the proposed next default (#610); main joins once
+# is also run with DE_ader2, the library default (#610); main joins once
 # a release carries the DE_ader2 tracer fix (#612). The behaviour cases have
 # DE1 baselines and are left out of the DE_ader2 run. The HEC-RAS bridge
 # and weir behaviour cases (>100 s each) are included on the schedule and
